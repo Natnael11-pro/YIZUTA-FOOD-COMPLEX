@@ -12,9 +12,7 @@ const AddProductionLineModal = ({ isOpen, onClose, onLineAdded }: AddProductionL
   const [name, setName] = useState('')
   const [productType, setProductType] = useState('')
   const [status, setStatus] = useState<'running' | 'maintenance' | 'stopped'>('maintenance')
-  const [efficiency, setEfficiency] = useState('0')
   const [targetOutput, setTargetOutput] = useState('')
-  const [currentOutput, setCurrentOutput] = useState('0')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -32,9 +30,9 @@ const AddProductionLineModal = ({ isOpen, onClose, onLineAdded }: AddProductionL
           name,
           product_type: productType,
           status,
-          efficiency: parseInt(efficiency),
+          efficiency: 0, // ✅ Auto-calculated, start at 0
           target_output: parseInt(targetOutput),
-          current_output: parseInt(currentOutput)
+          current_output: 0 // ✅ Auto-updated when batches are completed
         })
 
       if (error) throw error
@@ -46,9 +44,7 @@ const AddProductionLineModal = ({ isOpen, onClose, onLineAdded }: AddProductionL
       setName('')
       setProductType('')
       setStatus('maintenance')
-      setEfficiency('0')
       setTargetOutput('')
-      setCurrentOutput('0')
     } catch (err: unknown) {
       console.error('Error adding production line:', err)
       const errorMessage = err instanceof Error ? err.message : 'Failed to add production line'
@@ -59,7 +55,6 @@ const AddProductionLineModal = ({ isOpen, onClose, onLineAdded }: AddProductionL
   }
 
   return (
-    // ✅ ACCESSIBILITY: Added modal semantics
     <div 
       className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50"
       role="dialog"
@@ -121,45 +116,19 @@ const AddProductionLineModal = ({ isOpen, onClose, onLineAdded }: AddProductionL
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="line-efficiency" className="block mb-1.5 text-sm font-medium text-gray-700">Efficiency (%)</label>
-              <input 
-                id="line-efficiency"
-                type="number" 
-                min="0" 
-                max="100" 
-                value={efficiency} 
-                onChange={(e) => setEfficiency(e.target.value)} 
-                placeholder="0" 
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
-              />
-            </div>
-            <div>
-              <label htmlFor="line-target" className="block mb-1.5 text-sm font-medium text-gray-700">Target Output</label>
-              <input 
-                id="line-target"
-                type="number" 
-                value={targetOutput} 
-                onChange={(e) => setTargetOutput(e.target.value)} 
-                placeholder="e.g., 1000" 
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
-                required 
-                aria-required="true"
-              />
-            </div>
-          </div>
-
           <div>
-            <label htmlFor="line-current" className="block mb-1.5 text-sm font-medium text-gray-700">Current Output</label>
+            <label htmlFor="line-target" className="block mb-1.5 text-sm font-medium text-gray-700">Target Output</label>
             <input 
-              id="line-current"
+              id="line-target"
               type="number" 
-              value={currentOutput} 
-              onChange={(e) => setCurrentOutput(e.target.value)} 
-              placeholder="0" 
+              value={targetOutput} 
+              onChange={(e) => setTargetOutput(e.target.value)} 
+              placeholder="e.g., 1000" 
               className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
+              required 
+              aria-required="true"
             />
+            <p className="text-xs text-gray-500 mt-1">Efficiency and Current Output will be auto-calculated from batches.</p>
           </div>
 
           <div className="flex items-center justify-end space-x-3 pt-4 border-t border-gray-200">

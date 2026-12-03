@@ -113,6 +113,44 @@ const ProductionPage = () => {
     fetchData()
   }, [fetchData])
 
+  // ✅ NEW: Helper function to auto-update line output and recalculate efficiency
+  const updateLineOutput = async (lineId: string | null, quantity: number) => {
+    if (!lineId) return // No line selected, skip
+
+    try {
+      // Get current line data
+      const { data: lineData, error: fetchError } = await supabase
+        .from('production_lines')
+        .select('current_output, target_output')
+        .eq('id', lineId)
+        .single()
+
+      if (fetchError) throw fetchError
+      if (!lineData) return
+
+      // Calculate new output and efficiency
+      const newCurrentOutput = lineData.current_output + quantity
+      const newEfficiency = lineData.target_output > 0 
+        ? Math.min(100, Math.round((newCurrentOutput / lineData.target_output) * 100))
+        : 0
+
+      // Update the line
+      const { error: updateError } = await supabase
+        .from('production_lines')
+        .update({
+          current_output: newCurrentOutput,
+          efficiency: newEfficiency
+        })
+        .eq('id', lineId)
+
+      if (updateError) throw updateError
+
+      console.log(`✅ Line output updated: +${quantity} units, new efficiency: ${newEfficiency}%`)
+    } catch (error) {
+      console.error('Error updating line output:', error)
+    }
+  }
+
   const handleFulfillOrder = async (order: ProductionRequest) => {
     const qty = prompt(`How many units of ${order.item_name} did you produce?`, order.quantity_needed.toString())
     if (!qty) return
@@ -139,14 +177,25 @@ const ProductionPage = () => {
     }
   }
 
-  // ✅ NEW: Complete batch and send to quality check
+  // ✅ UPDATED: Complete batch and auto-update line output
   const handleCompleteBatch = async (batchId: string) => {
     if (!confirm('Mark this batch as completed and send to quality check?')) {
       return
     }
 
     try {
-      const { error } = await supabase
+      // Get batch data first to know quantity and line_id
+      const { data: batchData, error: fetchError } = await supabase
+        .from('batches')
+        .select('*')
+        .eq('id', batchId)
+        .single()
+
+      if (fetchError) throw fetchError
+      if (!batchData) throw new Error('Batch not found')
+
+      // Update batch status
+      const { error: updateError } = await supabase
         .from('batches')
         .update({ 
           status: 'completed',
@@ -154,10 +203,13 @@ const ProductionPage = () => {
         })
         .eq('id', batchId)
 
-      if (error) throw error
+      if (updateError) throw updateError
+
+      // ✅ Auto-update the production line's output
+      await updateLineOutput(batchData.line_id, batchData.quantity)
 
       await fetchData()
-      alert('Batch completed! Ready for quality check.')
+      alert('Batch completed! Ready for quality check. Line output updated.')
     } catch (error) {
       console.error('Error completing batch:', error)
       alert('Failed to complete batch')
@@ -286,10 +338,19 @@ const ProductionPage = () => {
   const totalBatches = batches.length
   const qualityPassRate = totalBatches > 0 ? Math.round((completedBatches / totalBatches) * 100) : 0
   const defectRate = totalBatches > 0 ? Math.round((failedBatches / totalBatches) * 100) : 0
+  
+  // ✅ Auto-calculate average efficiency from lines
   const avgEfficiency = lines.length > 0 && lines.filter(l => l.status === 'running').length > 0
     ? Math.round(lines.filter(l => l.status === 'running').reduce((sum, l) => sum + l.efficiency, 0) / lines.filter(l => l.status === 'running').length)
     : 0
   const linesActive = lines.filter(l => l.status === 'running').length
+
+  // ✅ Helper to get line name from line_id
+  const getLineName = (lineId: string | null) => {
+    if (!lineId) return '-'
+    const line = lines.find(l => l.id === lineId)
+    return line ? line.name : '-'
+  }
 
   const getStatusBadge = (status: string) => {
     const colors: Record<string, string> = {
@@ -425,45 +486,55 @@ const ProductionPage = () => {
           ) : lines.length === 0 ? (
             <div className="col-span-2 p-8 text-center text-gray-500">No production lines yet</div>
           ) : (
-            lines.map((line) => (
-              <div key={line.id} className="p-4 border border-gray-200 rounded-lg">
-                <div className="flex items-center justify-between mb-3">
-                  <div>
-                    <h3 className="font-semibold text-gray-900">{line.name}</h3>
-                    <p className="text-sm text-gray-500">{line.product_type}</p>
-                  </div>
-                  <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getStatusBadge(line.status)}`}>
-                    {line.status.charAt(0).toUpperCase() + line.status.slice(1)}
-                  </span>
-                </div>
+            lines.map((line) => {
+              // ✅ Auto-calculate efficiency from current_output and target_output
+              const calculatedEfficiency = line.target_output > 0 
+                ? Math.min(100, Math.round((line.current_output / line.target_output) * 100))
+                : 0
+              const outputPercentage = line.target_output > 0 
+                ? (line.current_output / line.target_output) * 100 
+                : 0
 
-                {line.status === 'running' ? (
-                  <>
-                    <div className="mb-2">
-                      <div className="flex items-center justify-between text-sm mb-1">
-                        <span className="text-gray-600">Efficiency</span>
-                        <span className="font-medium text-gray-900">{line.efficiency}%</span>
-                      </div>
-                      <div className="w-full bg-gray-200 rounded-full h-2">
-                        <div className="bg-blue-600 h-2 rounded-full transition-all" style={{ width: `${line.efficiency}%` }} />
-                      </div>
-                    </div>
-
+              return (
+                <div key={line.id} className="p-4 border border-gray-200 rounded-lg">
+                  <div className="flex items-center justify-between mb-3">
                     <div>
-                      <div className="flex items-center justify-between text-sm mb-1">
-                        <span className="text-gray-600">Output vs Target</span>
-                        <span className="font-medium text-gray-900">{line.current_output}/{line.target_output}</span>
-                      </div>
-                      <div className="w-full bg-gray-200 rounded-full h-2">
-                        <div className="bg-green-600 h-2 rounded-full transition-all" style={{ width: `${(line.current_output / line.target_output) * 100}%` }} />
-                      </div>
+                      <h3 className="font-semibold text-gray-900">{line.name}</h3>
+                      <p className="text-sm text-gray-500">{line.product_type}</p>
                     </div>
-                  </>
-                ) : (
-                  <p className="text-sm text-gray-500 italic">Line is currently {line.status}</p>
-                )}
-              </div>
-            ))
+                    <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getStatusBadge(line.status)}`}>
+                      {line.status.charAt(0).toUpperCase() + line.status.slice(1)}
+                    </span>
+                  </div>
+
+                  {line.status === 'running' ? (
+                    <>
+                      <div className="mb-2">
+                        <div className="flex items-center justify-between text-sm mb-1">
+                          <span className="text-gray-600">Efficiency (Auto)</span>
+                          <span className="font-medium text-gray-900">{calculatedEfficiency}%</span>
+                        </div>
+                        <div className="w-full bg-gray-200 rounded-full h-2">
+                          <div className="bg-blue-600 h-2 rounded-full transition-all" style={{ width: `${calculatedEfficiency}%` }} />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between text-sm mb-1">
+                          <span className="text-gray-600">Output vs Target</span>
+                          <span className="font-medium text-gray-900">{line.current_output}/{line.target_output}</span>
+                        </div>
+                        <div className="w-full bg-gray-200 rounded-full h-2">
+                          <div className="bg-green-600 h-2 rounded-full transition-all" style={{ width: `${Math.min(100, outputPercentage)}%` }} />
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-sm text-gray-500 italic">Line is currently {line.status}</p>
+                  )}
+                </div>
+              )
+            })
           )}
         </div>
       </div>
@@ -491,6 +562,7 @@ const ProductionPage = () => {
                   <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Batch ID</th>
                   <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Product</th>
                   <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quantity</th>
+                  <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Line</th> {/* ✅ NEW */}
                   <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
                   <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quality</th>
                   <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Disposition</th>
@@ -501,15 +573,16 @@ const ProductionPage = () => {
               </thead>
               <tbody className="divide-y divide-gray-200">
                 {loading ? (
-                  <tr><td colSpan={canModifyProduction ? 7 : 6} className="px-6 py-8 text-center text-gray-500">Loading...</td></tr>
+                  <tr><td colSpan={canModifyProduction ? 8 : 7} className="px-6 py-8 text-center text-gray-500">Loading...</td></tr>
                 ) : batches.length === 0 ? (
-                  <tr><td colSpan={canModifyProduction ? 7 : 6} className="px-6 py-8 text-center text-gray-500">No batches yet</td></tr>
+                  <tr><td colSpan={canModifyProduction ? 8 : 7} className="px-6 py-8 text-center text-gray-500">No batches yet</td></tr>
                 ) : (
                   batches.slice(0, 5).map((batch) => (
                     <tr key={batch.id} className="hover:bg-gray-50">
                       <td className="px-6 py-4 text-sm font-medium text-gray-900">{batch.batch_id}</td>
                       <td className="px-6 py-4 text-sm text-gray-600">{batch.product}</td>
                       <td className="px-6 py-4 text-sm text-gray-600">{batch.quantity}</td>
+                      <td className="px-6 py-4 text-sm text-gray-600">{getLineName(batch.line_id)}</td> {/* ✅ NEW */}
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getStatusBadge(batch.status)}`}>
                           {batch.status.replace('_', ' ').charAt(0).toUpperCase() + batch.status.replace('_', ' ').slice(1)}
@@ -531,7 +604,6 @@ const ProductionPage = () => {
                       </td>
                       {canModifyProduction && (
                         <td className="px-6 py-4">
-                          {/* ✅ NEW: Button for "in_progress" batches */}
                           {batch.status === 'in_progress' && !batch.disposition && (
                             <button
                               onClick={() => handleCompleteBatch(batch.id)}
@@ -542,7 +614,6 @@ const ProductionPage = () => {
                             </button>
                           )}
 
-                          {/* Existing: Quality check for completed batches with pending quality */}
                           {batch.status === 'completed' && batch.quality_status === 'pending' && !batch.disposition && (
                             <div className="flex gap-1">
                               <button
@@ -562,7 +633,6 @@ const ProductionPage = () => {
                             </div>
                           )}
 
-                          {/* Existing: Disposition options for failed batches */}
                           {batch.status === 'completed' && batch.quality_status === 'fail' && !batch.disposition && (
                             <div className="flex gap-1">
                               <button
@@ -592,7 +662,6 @@ const ProductionPage = () => {
                             </div>
                           )}
 
-                          {/* Existing: Send reworked batch to QC */}
                           {batch.disposition === 'rework' && batch.status === 'in_progress' && (
                             <button
                               onClick={() => handleSendToQualityCheck(batch.id)}
@@ -603,7 +672,6 @@ const ProductionPage = () => {
                             </button>
                           )}
 
-                          {/* Existing: Quality check for reworked batches */}
                           {batch.disposition === 'rework' && batch.status === 'quality_check' && (
                             <div className="flex gap-1">
                               <button
@@ -623,7 +691,6 @@ const ProductionPage = () => {
                             </div>
                           )}
 
-                          {/* Existing: Processed batches */}
                           {(batch.disposition === 'scrap' || batch.disposition === 'downgrade') && (
                             <span className="text-xs text-gray-400">Processed</span>
                           )}

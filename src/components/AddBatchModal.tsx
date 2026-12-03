@@ -73,7 +73,6 @@ const AddBatchModal = ({ isOpen, onClose, onBatchAdded }: AddBatchModalProps) =>
   }
 
   return (
-    // ✅ ACCESSIBILITY: Added role, aria-modal, and aria-labelledby for modal semantics
     <div 
       className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50"
       role="dialog"
@@ -102,7 +101,7 @@ const AddBatchModal = ({ isOpen, onClose, onBatchAdded }: AddBatchModalProps) =>
               type="text"
               value={product}
               onChange={(e) => setProduct(e.target.value)}
-              placeholder="e.g., Orange Juice 1L"
+              placeholder="e.g., Short-cut Pasta"
               className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               required
               aria-required="true"
