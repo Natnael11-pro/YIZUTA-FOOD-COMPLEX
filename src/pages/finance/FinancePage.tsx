@@ -8,7 +8,7 @@ import {
   BarChart3, PieChart as PieIcon, Activity
 } from 'lucide-react'
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Cell,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell,
   PieChart as RechartsPie, Pie, ResponsiveContainer, LineChart, Line
 } from 'recharts'
 import AddTransactionModal from '../../components/AddTransactionModal'
