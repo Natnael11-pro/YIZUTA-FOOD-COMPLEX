@@ -1,4 +1,3 @@
-/* eslint-disable react-hooks/exhaustive-deps */
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react'
 import { type User, type Session, type AuthError } from '@supabase/supabase-js'
 import { supabase } from '../config/supabase'

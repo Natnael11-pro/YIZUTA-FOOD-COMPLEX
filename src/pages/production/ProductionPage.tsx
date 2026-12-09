@@ -1,8 +1,13 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 import { useState, useEffect, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { supabase } from '../../config/supabase'
 import { useAuth } from '../../context/AuthContext'
-import { Activity, CheckCircle, TrendingUp, Zap, Package, Plus, Send, RefreshCw, Trash2, AlertTriangle, Factory } from 'lucide-react'
+import { 
+  Activity, CheckCircle, TrendingUp, Zap, Package, Plus, Send, 
+  RefreshCw, Trash2, AlertTriangle, Factory, BarChart3, PieChart,
+  Target, Award, Clock
+} from 'lucide-react'
 import AddBatchModal from '../../components/AddBatchModal'
 import AddProductionLineModal from '../../components/AddProductionLineModal'
 import RequestMaterialModal from '../../components/RequestMaterialModal'
@@ -50,6 +55,8 @@ interface ProductionRequest {
   created_at: string
 }
 
+type SubView = 'dashboard' | 'lines' | 'batches' | 'requests'
+
 const ProductionPage = () => {
   const { userRole } = useAuth()
   const canModifyProduction = userRole === 'production_manager'
@@ -60,10 +67,34 @@ const ProductionPage = () => {
   const [productionOrders, setProductionOrders] = useState<ProductionRequest[]>([])
   
   const [loading, setLoading] = useState(true)
-  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false)
-  const [isLineModalOpen, setIsLineModalOpen] = useState(false)
-  const [isRequestModalOpen, setIsRequestModalOpen] = useState(false)
-  const [isApprovalModalOpen, setIsApprovalModalOpen] = useState(false)
+
+  // ✅ Navigation is now driven by the URL query params (set by the sidebar)
+ const [searchParams, setSearchParams] = useSearchParams()
+  const viewParam = searchParams.get('view')
+  const modalParam = searchParams.get('modal')
+  const subView: SubView = (
+    viewParam === 'lines' || viewParam === 'batches' || viewParam === 'requests'
+      ? viewParam
+      : 'dashboard'
+  )
+
+  const isBatchModalOpen = modalParam === 'batch'
+  const isLineModalOpen = modalParam === 'line'
+  const isRequestModalOpen = modalParam === 'material'
+  const isApprovalModalOpen = modalParam === 'approval'
+
+  const openModal = (key: string) => {
+    const p = new URLSearchParams(searchParams)
+    p.set('view', viewParam || 'dashboard')
+    p.set('modal', key)
+    setSearchParams(p)
+  }
+
+  const closeModal = () => {
+    const p = new URLSearchParams(searchParams)
+    p.delete('modal')
+    setSearchParams(p, { replace: true })
+  }
 
   const fetchData = useCallback(async () => {
     try {
@@ -79,7 +110,7 @@ const ProductionPage = () => {
         .from('batches')
         .select('*')
         .order('created_at', { ascending: false })
-        .limit(10)
+        .limit(50)
 
       if (batchesError) throw batchesError
       setBatches(batchesData || [])
@@ -88,7 +119,7 @@ const ProductionPage = () => {
         .from('material_requests')
         .select('*')
         .order('created_at', { ascending: false })
-        .limit(5)
+        .limit(10)
 
       if (requestError) console.error('Requests error:', requestError)
       setRequests(requestData || [])
@@ -113,12 +144,11 @@ const ProductionPage = () => {
     fetchData()
   }, [fetchData])
 
-  // ✅ NEW: Helper function to auto-update line output and recalculate efficiency
+  // ✅ Helper function to auto-update line output and recalculate efficiency
   const updateLineOutput = async (lineId: string | null, quantity: number) => {
-    if (!lineId) return // No line selected, skip
+    if (!lineId) return
 
     try {
-      // Get current line data
       const { data: lineData, error: fetchError } = await supabase
         .from('production_lines')
         .select('current_output, target_output')
@@ -128,13 +158,11 @@ const ProductionPage = () => {
       if (fetchError) throw fetchError
       if (!lineData) return
 
-      // Calculate new output and efficiency
       const newCurrentOutput = lineData.current_output + quantity
       const newEfficiency = lineData.target_output > 0 
         ? Math.min(100, Math.round((newCurrentOutput / lineData.target_output) * 100))
         : 0
 
-      // Update the line
       const { error: updateError } = await supabase
         .from('production_lines')
         .update({
@@ -177,14 +205,12 @@ const ProductionPage = () => {
     }
   }
 
-  // ✅ UPDATED: Complete batch and auto-update line output
   const handleCompleteBatch = async (batchId: string) => {
     if (!confirm('Mark this batch as completed and send to quality check?')) {
       return
     }
 
     try {
-      // Get batch data first to know quantity and line_id
       const { data: batchData, error: fetchError } = await supabase
         .from('batches')
         .select('*')
@@ -194,7 +220,6 @@ const ProductionPage = () => {
       if (fetchError) throw fetchError
       if (!batchData) throw new Error('Batch not found')
 
-      // Update batch status
       const { error: updateError } = await supabase
         .from('batches')
         .update({ 
@@ -205,7 +230,6 @@ const ProductionPage = () => {
 
       if (updateError) throw updateError
 
-      // ✅ Auto-update the production line's output
       await updateLineOutput(batchData.line_id, batchData.quantity)
 
       await fetchData()
@@ -332,20 +356,18 @@ const ProductionPage = () => {
     }
   }
 
+  // ✅ Calculations for Dashboard
   const unitsToday = batches.reduce((sum, b) => sum + b.quantity, 0)
   const completedBatches = batches.filter(b => b.status === 'completed' && b.quality_status === 'pass').length
   const failedBatches = batches.filter(b => b.status === 'completed' && b.quality_status === 'fail').length
   const totalBatches = batches.length
   const qualityPassRate = totalBatches > 0 ? Math.round((completedBatches / totalBatches) * 100) : 0
   const defectRate = totalBatches > 0 ? Math.round((failedBatches / totalBatches) * 100) : 0
-  
-  // ✅ Auto-calculate average efficiency from lines
   const avgEfficiency = lines.length > 0 && lines.filter(l => l.status === 'running').length > 0
     ? Math.round(lines.filter(l => l.status === 'running').reduce((sum, l) => sum + l.efficiency, 0) / lines.filter(l => l.status === 'running').length)
     : 0
   const linesActive = lines.filter(l => l.status === 'running').length
 
-  // ✅ Helper to get line name from line_id
   const getLineName = (lineId: string | null) => {
     if (!lineId) return '-'
     const line = lines.find(l => l.id === lineId)
@@ -383,38 +405,10 @@ const ProductionPage = () => {
     return colors[disposition] || 'bg-gray-100 text-gray-700'
   }
 
-  return (
+  // ✅ Render the Dashboard View
+  const renderDashboard = () => (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold text-gray-900">Production</h1>
-        <p className="mt-1 text-sm text-gray-500">Manufacturing operations and quality control</p>
-      </div>
-
-      {productionOrders.length > 0 && (
-        <div className="bg-orange-50 border border-orange-200 rounded-xl p-6">
-          <h2 className="text-lg font-bold text-orange-800 flex items-center gap-2 mb-4">
-            <Factory className="w-5 h-5" /> Urgent Production Requests ({productionOrders.length})
-          </h2>
-          <p className="text-sm text-orange-700 mb-4">The Warehouse has requested these items due to low stock.</p>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {productionOrders.map(order => (
-              <div key={order.id} className="bg-white p-4 rounded-lg border border-orange-100 shadow-sm flex justify-between items-center">
-                <div>
-                  <p className="font-bold text-gray-900">{order.item_name}</p>
-                  <p className="text-sm text-gray-600">Need: {order.quantity_needed} units</p>
-                </div>
-                <button 
-                  onClick={() => handleFulfillOrder(order)}
-                  className="px-3 py-1.5 bg-orange-600 text-white rounded-lg hover:bg-orange-700 text-sm font-medium"
-                >
-                  Produce & Send
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
+      {/* KPI Cards */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="p-6 bg-white border border-gray-200 rounded-xl">
           <div className="flex items-center justify-between mb-3">
@@ -449,267 +443,167 @@ const ProductionPage = () => {
         </div>
       </div>
 
-      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-gray-200 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-gray-900">Production Lines Status</h2>
-          {canModifyProduction && (
-            <div className="flex gap-2">
-              <button 
-                onClick={() => setIsApprovalModalOpen(true)}
-                className="bg-purple-600 text-white px-4 py-2 rounded-lg hover:bg-purple-700"
-              >
-                Request Executive Approval
-              </button>
-              <button 
-                onClick={() => setIsRequestModalOpen(true)}
-                aria-label="Request materials for production"
-                className="flex items-center px-3 py-1.5 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 transition"
-              >
-                <Send className="w-4 h-4 mr-1" aria-hidden="true" />
-                Request Materials
-              </button>
-              <button 
-                onClick={() => setIsLineModalOpen(true)}
-                aria-label="Add new production line"
-                className="flex items-center px-3 py-1.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition"
-              >
-                <Plus className="w-4 h-4 mr-1" aria-hidden="true" />
-                Add Line
-              </button>
+      {/* Charts Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Bar Chart: Line Efficiency */}
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-6">
+            <BarChart3 className="w-5 h-5 text-blue-600" />
+            <h3 className="text-lg font-semibold text-gray-900">Line Efficiency Comparison</h3>
+          </div>
+          
+          {lineEfficiencyData.length === 0 ? (
+            <p className="text-gray-500 text-center py-8">No running lines to display</p>
+          ) : (
+            <div className="space-y-4">
+              {lineEfficiencyData.map((line, index) => (
+                <div key={index}>
+                  <div className="flex justify-between text-sm mb-1">
+                    <span className="font-medium text-gray-700">{line.name}</span>
+                    <span className="font-bold text-gray-900">{line.efficiency}%</span>
+                  </div>
+                  <div className="w-full bg-gray-200 rounded-full h-3">
+                    <div 
+                      className="bg-gradient-to-r from-blue-500 to-blue-600 h-3 rounded-full transition-all duration-500"
+                      style={{ width: `${line.efficiency}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4">
-          {loading ? (
-            <div className="col-span-2 p-8 text-center text-gray-500">Loading...</div>
-          ) : lines.length === 0 ? (
-            <div className="col-span-2 p-8 text-center text-gray-500">No production lines yet</div>
+        {/* Donut Chart: Quality Distribution */}
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-6">
+            <PieChart className="w-5 h-5 text-green-600" />
+            <h3 className="text-lg font-semibold text-gray-900">Quality Distribution</h3>
+          </div>
+          
+          {totalQuality === 0 ? (
+            <p className="text-gray-500 text-center py-8">No batch data available</p>
           ) : (
-            lines.map((line) => {
-              // ✅ Auto-calculate efficiency from current_output and target_output
-              const calculatedEfficiency = line.target_output > 0 
-                ? Math.min(100, Math.round((line.current_output / line.target_output) * 100))
-                : 0
-              const outputPercentage = line.target_output > 0 
-                ? (line.current_output / line.target_output) * 100 
-                : 0
-
-              return (
-                <div key={line.id} className="p-4 border border-gray-200 rounded-lg">
-                  <div className="flex items-center justify-between mb-3">
-                    <div>
-                      <h3 className="font-semibold text-gray-900">{line.name}</h3>
-                      <p className="text-sm text-gray-500">{line.product_type}</p>
-                    </div>
-                    <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getStatusBadge(line.status)}`}>
-                      {line.status.charAt(0).toUpperCase() + line.status.slice(1)}
-                    </span>
+            <div className="flex items-center justify-center gap-8">
+              {/* SVG Donut Chart */}
+              <svg width="160" height="160" viewBox="0 0 160 160">
+                {qualityData.map((item, index) => {
+                  const percent = (item.value / totalQuality) * 100
+                  const dashArray = `${percent} ${100 - percent}`
+                  const dashOffset = -cumulativePercent
+                  cumulativePercent += percent
+                  
+                  return (
+                    <circle
+                      key={index}
+                      cx="80"
+                      cy="80"
+                      r="60"
+                      fill="none"
+                      stroke={item.color}
+                      strokeWidth="30"
+                      strokeDasharray={dashArray}
+                      strokeDashoffset={dashOffset}
+                      transform="rotate(-90 80 80)"
+                    />
+                  )
+                })}
+                <text x="80" y="75" textAnchor="middle" className="text-2xl font-bold" fill="#1f2937">
+                  {totalQuality}
+                </text>
+                <text x="80" y="95" textAnchor="middle" className="text-xs" fill="#6b7280">
+                  Total Batches
+                </text>
+              </svg>
+              
+              {/* Legend */}
+              <div className="space-y-3">
+                {qualityData.map((item, index) => (
+                  <div key={index} className="flex items-center gap-2">
+                    <div className="w-3 h-3 rounded-full" style={{ backgroundColor: item.color }} />
+                    <span className="text-sm text-gray-700">{item.label}: {item.value}</span>
                   </div>
-
-                  {line.status === 'running' ? (
-                    <>
-                      <div className="mb-2">
-                        <div className="flex items-center justify-between text-sm mb-1">
-                          <span className="text-gray-600">Efficiency (Auto)</span>
-                          <span className="font-medium text-gray-900">{calculatedEfficiency}%</span>
-                        </div>
-                        <div className="w-full bg-gray-200 rounded-full h-2">
-                          <div className="bg-blue-600 h-2 rounded-full transition-all" style={{ width: `${calculatedEfficiency}%` }} />
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between text-sm mb-1">
-                          <span className="text-gray-600">Output vs Target</span>
-                          <span className="font-medium text-gray-900">{line.current_output}/{line.target_output}</span>
-                        </div>
-                        <div className="w-full bg-gray-200 rounded-full h-2">
-                          <div className="bg-green-600 h-2 rounded-full transition-all" style={{ width: `${Math.min(100, outputPercentage)}%` }} />
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <p className="text-sm text-gray-500 italic">Line is currently {line.status}</p>
-                  )}
-                </div>
-              )
-            })
+                ))}
+              </div>
+            </div>
           )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-gray-200 flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-gray-900">Recent Batches</h2>
-            {canModifyProduction && (
-              <button 
-                onClick={() => setIsBatchModalOpen(true)}
-                aria-label="Create new production batch"
-                className="flex items-center px-3 py-1.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition"
-              >
-                <Package className="w-4 h-4 mr-1" aria-hidden="true" />
-                New Batch
-              </button>
-            )}
+      {/* Urgent Production Requests */}
+      {productionOrders.length > 0 && (
+        <div className="bg-orange-50 border border-orange-200 rounded-xl p-6">
+          <h2 className="text-lg font-bold text-orange-800 flex items-center gap-2 mb-4">
+            <Factory className="w-5 h-5" /> Urgent Production Requests ({productionOrders.length})
+          </h2>
+          <p className="text-sm text-orange-700 mb-4">The Warehouse has requested these items due to low stock.</p>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {productionOrders.map(order => (
+              <div key={order.id} className="bg-white p-4 rounded-lg border border-orange-100 shadow-sm flex justify-between items-center">
+                <div>
+                  <p className="font-bold text-gray-900">{order.item_name}</p>
+                  <p className="text-sm text-gray-600">Need: {order.quantity_needed} units</p>
+                </div>
+                <button 
+                  onClick={() => handleFulfillOrder(order)}
+                  className="px-3 py-1.5 bg-orange-600 text-white rounded-lg hover:bg-orange-700 text-sm font-medium"
+                >
+                  Produce & Send
+                </button>
+              </div>
+            ))}
           </div>
+        </div>
+      )}
 
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead className="bg-gray-50 border-b border-gray-200">
-                <tr>
-                  <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Batch ID</th>
-                  <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Product</th>
-                  <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quantity</th>
-                  <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Line</th> {/* ✅ NEW */}
-                  <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
-                  <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quality</th>
-                  <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Disposition</th>
-                  {canModifyProduction && (
-                    <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-200">
-                {loading ? (
-                  <tr><td colSpan={canModifyProduction ? 8 : 7} className="px-6 py-8 text-center text-gray-500">Loading...</td></tr>
-                ) : batches.length === 0 ? (
-                  <tr><td colSpan={canModifyProduction ? 8 : 7} className="px-6 py-8 text-center text-gray-500">No batches yet</td></tr>
-                ) : (
-                  batches.slice(0, 5).map((batch) => (
-                    <tr key={batch.id} className="hover:bg-gray-50">
-                      <td className="px-6 py-4 text-sm font-medium text-gray-900">{batch.batch_id}</td>
-                      <td className="px-6 py-4 text-sm text-gray-600">{batch.product}</td>
-                      <td className="px-6 py-4 text-sm text-gray-600">{batch.quantity}</td>
-                      <td className="px-6 py-4 text-sm text-gray-600">{getLineName(batch.line_id)}</td> {/* ✅ NEW */}
-                      <td className="px-6 py-4">
-                        <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getStatusBadge(batch.status)}`}>
-                          {batch.status.replace('_', ' ').charAt(0).toUpperCase() + batch.status.replace('_', ' ').slice(1)}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4">
-                        <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getQualityBadge(batch.quality_status)}`}>
-                          {batch.quality_status.charAt(0).toUpperCase() + batch.quality_status.slice(1)}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4">
-                        {batch.disposition ? (
-                          <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getDispositionBadge(batch.disposition)}`}>
-                            {batch.disposition.charAt(0).toUpperCase() + batch.disposition.slice(1)}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-gray-400">-</span>
-                        )}
-                      </td>
-                      {canModifyProduction && (
-                        <td className="px-6 py-4">
-                          {batch.status === 'in_progress' && !batch.disposition && (
-                            <button
-                              onClick={() => handleCompleteBatch(batch.id)}
-                              aria-label={`Complete batch ${batch.batch_id} and send to quality check`}
-                              className="px-2 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded"
-                            >
-                              Complete & QC
-                            </button>
-                          )}
-
-                          {batch.status === 'completed' && batch.quality_status === 'pending' && !batch.disposition && (
-                            <div className="flex gap-1">
-                              <button
-                                onClick={() => handleQualityCheck(batch.id, 'pass')}
-                                aria-label={`Mark batch ${batch.batch_id} as passed`}
-                                className="px-2 py-1 text-xs font-medium text-green-600 bg-green-50 hover:bg-green-100 rounded"
-                              >
-                                Pass
-                              </button>
-                              <button
-                                onClick={() => handleQualityCheck(batch.id, 'fail')}
-                                aria-label={`Mark batch ${batch.batch_id} as failed`}
-                                className="px-2 py-1 text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 rounded"
-                              >
-                                Fail
-                              </button>
-                            </div>
-                          )}
-
-                          {batch.status === 'completed' && batch.quality_status === 'fail' && !batch.disposition && (
-                            <div className="flex gap-1">
-                              <button
-                                onClick={() => handleBatchDisposition(batch.id, 'rework')}
-                                aria-label={`Mark batch ${batch.batch_id} for rework`}
-                                className="p-1 text-orange-600 hover:bg-orange-50 rounded"
-                                title="Rework"
-                              >
-                                <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                              </button>
-                              <button
-                                onClick={() => handleBatchDisposition(batch.id, 'scrap')}
-                                aria-label={`Mark batch ${batch.batch_id} as scrap`}
-                                className="p-1 text-red-600 hover:bg-red-50 rounded"
-                                title="Scrap"
-                              >
-                                <Trash2 className="w-4 h-4" aria-hidden="true" />
-                              </button>
-                              <button
-                                onClick={() => handleBatchDisposition(batch.id, 'downgrade')}
-                                aria-label={`Mark batch ${batch.batch_id} as downgrade`}
-                                className="p-1 text-yellow-600 hover:bg-yellow-50 rounded"
-                                title="Downgrade"
-                              >
-                                <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-                              </button>
-                            </div>
-                          )}
-
-                          {batch.disposition === 'rework' && batch.status === 'in_progress' && (
-                            <button
-                              onClick={() => handleSendToQualityCheck(batch.id)}
-                              aria-label={`Send reworked batch ${batch.batch_id} to quality check`}
-                              className="px-2 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded"
-                            >
-                              Send to QC
-                            </button>
-                          )}
-
-                          {batch.disposition === 'rework' && batch.status === 'quality_check' && (
-                            <div className="flex gap-1">
-                              <button
-                                onClick={() => handleQualityCheck(batch.id, 'pass')}
-                                aria-label={`Mark reworked batch ${batch.batch_id} as passed`}
-                                className="px-2 py-1 text-xs font-medium text-green-600 bg-green-50 hover:bg-green-100 rounded"
-                              >
-                                Pass
-                              </button>
-                              <button
-                                onClick={() => handleQualityCheck(batch.id, 'fail')}
-                                aria-label={`Mark reworked batch ${batch.batch_id} as failed`}
-                                className="px-2 py-1 text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 rounded"
-                              >
-                                Fail
-                              </button>
-                            </div>
-                          )}
-
-                          {(batch.disposition === 'scrap' || batch.disposition === 'downgrade') && (
-                            <span className="text-xs text-gray-400">Processed</span>
-                          )}
-                        </td>
-                      )}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+      {/* Recent Activity Summary */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-4">
+            <Clock className="w-5 h-5 text-blue-600" />
+            <h3 className="text-lg font-semibold text-gray-900">Recent Batches</h3>
+          </div>
+          <div className="space-y-3">
+            {batches.slice(0, 5).map(batch => (
+              <div key={batch.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                <div>
+                  <p className="text-sm font-medium text-gray-900">{batch.product}</p>
+                  <p className="text-xs text-gray-500">{batch.batch_id} • {getLineName(batch.line_id)}</p>
+                </div>
+                <span className={`px-2 py-1 text-xs font-medium rounded-full ${getStatusBadge(batch.status)}`}>
+                  {batch.status.replace('_', ' ')}
+                </span>
+              </div>
+            ))}
           </div>
         </div>
 
-        <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-gray-200">
-            <h2 className="text-lg font-semibold text-gray-900">Quality Metrics</h2>
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-4">
+            <Target className="w-5 h-5 text-purple-600" />
+            <h3 className="text-lg font-semibold text-gray-900">Line Status</h3>
           </div>
+          <div className="space-y-3">
+            {lines.map(line => (
+              <div key={line.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                <div>
+                  <p className="text-sm font-medium text-gray-900">{line.name}</p>
+                  <p className="text-xs text-gray-500">{line.product_type}</p>
+                </div>
+                <span className={`px-2 py-1 text-xs font-medium rounded-full ${getStatusBadge(line.status)}`}>
+                  {line.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
 
-          <div className="p-6 space-y-4">
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-4">
+            <Award className="w-5 h-5 text-green-600" />
+            <h3 className="text-lg font-semibold text-gray-900">Quality Metrics</h3>
+          </div>
+          <div className="space-y-4">
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm text-gray-600">Pass Rate</span>
@@ -719,7 +613,6 @@ const ProductionPage = () => {
                 <div className="bg-green-600 h-3 rounded-full" style={{ width: `${qualityPassRate}%` }} />
               </div>
             </div>
-
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm text-gray-600">Defect Rate</span>
@@ -729,7 +622,6 @@ const ProductionPage = () => {
                 <div className="bg-red-600 h-3 rounded-full" style={{ width: `${defectRate}%` }} />
               </div>
             </div>
-
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm text-gray-600">Avg Efficiency</span>
@@ -742,11 +634,300 @@ const ProductionPage = () => {
           </div>
         </div>
       </div>
+    </div>
+  )
+
+  // ✅ Render the Production Lines View
+  const renderLines = () => (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-gray-900">Production Lines Status</h2>
+        {canModifyProduction && (
+          <button 
+            onClick={() => openModal('line')}
+            className="flex items-center px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+          >
+            <Plus className="w-4 h-4 mr-2" /> Add Line
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {loading ? (
+          <div className="col-span-2 p-8 text-center text-gray-500">Loading...</div>
+        ) : lines.length === 0 ? (
+          <div className="col-span-2 p-8 text-center text-gray-500">No production lines yet</div>
+        ) : (
+          lines.map((line) => {
+            const calculatedEfficiency = line.target_output > 0 
+              ? Math.min(100, Math.round((line.current_output / line.target_output) * 100))
+              : 0
+            const outputPercentage = line.target_output > 0 
+              ? (line.current_output / line.target_output) * 100 
+              : 0
+
+            return (
+              <div key={line.id} className="p-6 border border-gray-200 rounded-xl bg-white">
+                <div className="flex items-center justify-between mb-4">
+                  <div>
+                    <h3 className="font-semibold text-gray-900 text-lg">{line.name}</h3>
+                    <p className="text-sm text-gray-500">{line.product_type}</p>
+                  </div>
+                  <span className={`px-3 py-1 text-xs font-medium rounded-full ${getStatusBadge(line.status)}`}>
+                    {line.status.charAt(0).toUpperCase() + line.status.slice(1)}
+                  </span>
+                </div>
+
+                {line.status === 'running' ? (
+                  <>
+                    <div className="mb-4">
+                      <div className="flex items-center justify-between text-sm mb-2">
+                        <span className="text-gray-600">Efficiency (Auto)</span>
+                        <span className="font-bold text-gray-900">{calculatedEfficiency}%</span>
+                      </div>
+                      <div className="w-full bg-gray-200 rounded-full h-3">
+                        <div className="bg-blue-600 h-3 rounded-full transition-all" style={{ width: `${calculatedEfficiency}%` }} />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-sm mb-2">
+                        <span className="text-gray-600">Output vs Target</span>
+                        <span className="font-bold text-gray-900">{line.current_output}/{line.target_output}</span>
+                      </div>
+                      <div className="w-full bg-gray-200 rounded-full h-3">
+                        <div className="bg-green-600 h-3 rounded-full transition-all" style={{ width: `${Math.min(100, outputPercentage)}%` }} />
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-sm text-gray-500 italic">Line is currently {line.status}</p>
+                )}
+              </div>
+            )
+          })
+        )}
+      </div>
+    </div>
+  )
+
+  // ✅ Render the Batches View
+  const renderBatches = () => (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-gray-900">Recent Batches</h2>
+        {canModifyProduction && (
+          <button 
+            onClick={() => openModal('batch')}
+            className="flex items-center px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+          >
+            <Package className="w-4 h-4 mr-2" /> New Batch
+          </button>
+        )}
+      </div>
 
       <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-gray-200">
-          <h2 className="text-lg font-semibold text-gray-900">My Material Requests</h2>
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead className="bg-gray-50 border-b border-gray-200">
+              <tr>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Batch ID</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Product</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quantity</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Line</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quality</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Disposition</th>
+                {canModifyProduction && (
+                  <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {loading ? (
+                <tr><td colSpan={canModifyProduction ? 8 : 7} className="px-6 py-8 text-center text-gray-500">Loading...</td></tr>
+              ) : batches.length === 0 ? (
+                <tr><td colSpan={canModifyProduction ? 8 : 7} className="px-6 py-8 text-center text-gray-500">No batches yet</td></tr>
+              ) : (
+                batches.map((batch) => (
+                  <tr key={batch.id} className="hover:bg-gray-50">
+                    <td className="px-6 py-4 text-sm font-medium text-gray-900">{batch.batch_id}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{batch.product}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{batch.quantity}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{getLineName(batch.line_id)}</td>
+                    <td className="px-6 py-4">
+                      <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getStatusBadge(batch.status)}`}>
+                        {batch.status.replace('_', ' ').charAt(0).toUpperCase() + batch.status.replace('_', ' ').slice(1)}
+                      </span>
+                    </td>
+                    <td className="px-6 py-4">
+                      <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getQualityBadge(batch.quality_status)}`}>
+                        {batch.quality_status.charAt(0).toUpperCase() + batch.quality_status.slice(1)}
+                      </span>
+                    </td>
+                    <td className="px-6 py-4">
+                      {batch.disposition ? (
+                        <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getDispositionBadge(batch.disposition)}`}>
+                          {batch.disposition.charAt(0).toUpperCase() + batch.disposition.slice(1)}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-gray-400">-</span>
+                      )}
+                    </td>
+                    {canModifyProduction && (
+                      <td className="px-6 py-4">
+                        {batch.status === 'in_progress' && !batch.disposition && (
+                          <button
+                            onClick={() => handleCompleteBatch(batch.id)}
+                            aria-label={`Complete batch ${batch.batch_id} and send to quality check`}
+                            className="px-2 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded"
+                          >
+                            Complete & QC
+                          </button>
+                        )}
+
+                        {batch.status === 'completed' && batch.quality_status === 'pending' && !batch.disposition && (
+                          <div className="flex gap-1">
+                            <button
+                              onClick={() => handleQualityCheck(batch.id, 'pass')}
+                              aria-label={`Mark batch ${batch.batch_id} as passed`}
+                              className="px-2 py-1 text-xs font-medium text-green-600 bg-green-50 hover:bg-green-100 rounded"
+                            >
+                              Pass
+                            </button>
+                            <button
+                              onClick={() => handleQualityCheck(batch.id, 'fail')}
+                              aria-label={`Mark batch ${batch.batch_id} as failed`}
+                              className="px-2 py-1 text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 rounded"
+                            >
+                              Fail
+                            </button>
+                          </div>
+                        )}
+
+                        {batch.status === 'completed' && batch.quality_status === 'fail' && !batch.disposition && (
+                          <div className="flex gap-1">
+                            <button
+                              onClick={() => handleBatchDisposition(batch.id, 'rework')}
+                              aria-label={`Mark batch ${batch.batch_id} for rework`}
+                              className="p-1 text-orange-600 hover:bg-orange-50 rounded"
+                              title="Rework"
+                            >
+                              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              onClick={() => handleBatchDisposition(batch.id, 'scrap')}
+                              aria-label={`Mark batch ${batch.batch_id} as scrap`}
+                              className="p-1 text-red-600 hover:bg-red-50 rounded"
+                              title="Scrap"
+                            >
+                              <Trash2 className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              onClick={() => handleBatchDisposition(batch.id, 'downgrade')}
+                              aria-label={`Mark batch ${batch.batch_id} as downgrade`}
+                              className="p-1 text-yellow-600 hover:bg-yellow-50 rounded"
+                              title="Downgrade"
+                            >
+                              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+
+                        {batch.disposition === 'rework' && batch.status === 'in_progress' && (
+                          <button
+                            onClick={() => handleSendToQualityCheck(batch.id)}
+                            aria-label={`Send reworked batch ${batch.batch_id} to quality check`}
+                            className="px-2 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded"
+                          >
+                            Send to QC
+                          </button>
+                        )}
+
+                        {batch.disposition === 'rework' && batch.status === 'quality_check' && (
+                          <div className="flex gap-1">
+                            <button
+                              onClick={() => handleQualityCheck(batch.id, 'pass')}
+                              aria-label={`Mark reworked batch ${batch.batch_id} as passed`}
+                              className="px-2 py-1 text-xs font-medium text-green-600 bg-green-50 hover:bg-green-100 rounded"
+                            >
+                              Pass
+                            </button>
+                            <button
+                              onClick={() => handleQualityCheck(batch.id, 'fail')}
+                              aria-label={`Mark reworked batch ${batch.batch_id} as failed`}
+                              className="px-2 py-1 text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 rounded"
+                            >
+                              Fail
+                            </button>
+                          </div>
+                        )}
+
+                        {(batch.disposition === 'scrap' || batch.disposition === 'downgrade') && (
+                          <span className="text-xs text-gray-400">Processed</span>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
+      </div>
+    </div>
+  )
+
+  // ✅ Render the Requests View
+  const renderRequests = () => (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-gray-900">My Material Requests</h2>
+        {canModifyProduction && (
+          <div className="flex gap-2">
+            <button 
+              onClick={() => openModal('material')}
+              className="flex items-center px-4 py-2 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700"
+            >
+              <Send className="w-4 h-4 mr-2" /> Request Materials
+            </button>
+            <button 
+              onClick={() => openModal('approval')}
+              className="flex items-center px-4 py-2 text-sm font-medium text-white bg-purple-600 rounded-lg hover:bg-purple-700"
+            >
+              Request Executive Approval
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Urgent Production Requests */}
+      {productionOrders.length > 0 && (
+        <div className="bg-orange-50 border border-orange-200 rounded-xl p-6">
+          <h3 className="text-lg font-bold text-orange-800 flex items-center gap-2 mb-4">
+            <Factory className="w-5 h-5" /> Urgent Production Requests ({productionOrders.length})
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {productionOrders.map(order => (
+              <div key={order.id} className="bg-white p-4 rounded-lg border border-orange-100 shadow-sm flex justify-between items-center">
+                <div>
+                  <p className="font-bold text-gray-900">{order.item_name}</p>
+                  <p className="text-sm text-gray-600">Need: {order.quantity_needed} units</p>
+                </div>
+                <button 
+                  onClick={() => handleFulfillOrder(order)}
+                  className="px-3 py-1.5 bg-orange-600 text-white rounded-lg hover:bg-orange-700 text-sm font-medium"
+                >
+                  Produce & Send
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Material Requests Table */}
+      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full">
             <thead className="bg-gray-50 border-b border-gray-200">
@@ -788,25 +969,59 @@ const ProductionPage = () => {
           </table>
         </div>
       </div>
+    </div>
+  )
 
+  // ✅ Chart data computed here so renderDashboard can use it
+  const lineEfficiencyData = lines
+    .filter(l => l.status === 'running')
+    .map(l => ({
+      name: l.name,
+      efficiency: l.target_output > 0 ? Math.min(100, Math.round((l.current_output / l.target_output) * 100)) : 0
+    }))
+
+  const qualityData = [
+    { label: 'Pass', value: completedBatches, color: '#10b981' },
+    { label: 'Fail', value: failedBatches, color: '#ef4444' },
+    { label: 'Pending', value: batches.filter(b => b.quality_status === 'pending').length, color: '#6b7280' }
+  ]
+  const totalQuality = qualityData.reduce((sum, item) => sum + item.value, 0)
+  let cumulativePercent = 0
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-3xl font-bold text-gray-900">Production</h1>
+        <p className="mt-1 text-sm text-gray-500">Manufacturing operations and quality control</p>
+      </div>
+
+      {/* ✅ Top tab bar REMOVED — navigation is now handled entirely by the sidebar */}
+
+      {/* Render Active Sub-view */}
+      {subView === 'dashboard' && renderDashboard()}
+      {subView === 'lines' && renderLines()}
+      {subView === 'batches' && renderBatches()}
+      {subView === 'requests' && renderRequests()}
+
+      {/* Modals — controlled by the "modal" query param */}
       <AddBatchModal
         isOpen={isBatchModalOpen}
-        onClose={() => setIsBatchModalOpen(false)}
+        onClose={closeModal}
         onBatchAdded={fetchData}
       />
       <AddProductionLineModal
         isOpen={isLineModalOpen}
-        onClose={() => setIsLineModalOpen(false)}
+        onClose={closeModal}
         onLineAdded={fetchData}
       />
       <RequestMaterialModal
         isOpen={isRequestModalOpen}
-        onClose={() => setIsRequestModalOpen(false)}
+        onClose={closeModal}
         onRequestAdded={fetchData}
       />
       <RequestApprovalModal
         isOpen={isApprovalModalOpen}
-        onClose={() => setIsApprovalModalOpen(false)}
+        onClose={closeModal}
         onSuccess={() => console.log('Request sent')}
       />
     </div>

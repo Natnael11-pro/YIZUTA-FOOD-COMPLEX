@@ -9,25 +9,13 @@ interface EditTransactionModalProps {
   transactionId: string | null
 }
 
-// Transaction categories for dropdown
 const transactionCategories = [
-  'Sales Revenue',
-  'Payroll',
-  'Salaries',
-  'Raw Materials',
-  'Utilities',
-  'Maintenance',
-  'Equipment',
-  'Transportation',
-  'Office Supplies',
-  'Marketing',
-  'Insurance',
-  'Taxes',
-  'Other Expenses'
+  'Sales Revenue', 'Payroll', 'Salaries', 'Raw Materials', 'Utilities', 'Maintenance',
+  'Equipment', 'Transportation', 'Office Supplies', 'Marketing', 'Insurance', 'Taxes', 'Other Expenses'
 ]
 
 const EditTransactionModal = ({ isOpen, onClose, onTransactionUpdated, transactionId }: EditTransactionModalProps) => {
-  const [type, setType] = useState<'income' | 'expense'>('income')
+  const [type, setType] = useState<'revenue' | 'expense'>('revenue')
   const [description, setDescription] = useState('')
   const [amount, setAmount] = useState('')
   const [date, setDate] = useState('')
@@ -39,17 +27,18 @@ const EditTransactionModal = ({ isOpen, onClose, onTransactionUpdated, transacti
   useEffect(() => {
     if (transactionId && isOpen) {
       const loadTransaction = async () => {
+        // ✅ FIXED: read from financial_transactions
         const { data } = await supabase
-          .from('transactions')
+          .from('financial_transactions')
           .select('*')
           .eq('id', transactionId)
           .single()
-        
+
         if (data) {
-          setType(data.type)
+          setType(data.transaction_type)
           setDescription(data.description)
           setAmount(data.amount.toString())
-          setDate(data.date)
+          setDate(data.transaction_date)
           setStatus(data.status)
           setCategory(data.category || '')
         }
@@ -66,13 +55,14 @@ const EditTransactionModal = ({ isOpen, onClose, onTransactionUpdated, transacti
     setLoading(true)
 
     try {
+      // ✅ FIXED: update financial_transactions with correct column names
       const { error } = await supabase
-        .from('transactions')
+        .from('financial_transactions')
         .update({
-          type,
+          transaction_type: type,
           description,
           amount: parseFloat(amount),
-          date,
+          transaction_date: date,
           status,
           category: category || null
         })
@@ -93,8 +83,7 @@ const EditTransactionModal = ({ isOpen, onClose, onTransactionUpdated, transacti
   }
 
   return (
-    // ✅ ACCESSIBILITY: Added modal semantics
-    <div 
+    <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50"
       role="dialog"
       aria-modal="true"
@@ -115,27 +104,27 @@ const EditTransactionModal = ({ isOpen, onClose, onTransactionUpdated, transacti
 
           <div>
             <label htmlFor="trans-type" className="block mb-1.5 text-sm font-medium text-gray-700">Type</label>
-            <select 
+            <select
               id="trans-type"
-              value={type} 
-              onChange={(e) => setType(e.target.value as 'income' | 'expense')} 
+              value={type}
+              onChange={(e) => setType(e.target.value as 'revenue' | 'expense')}
               className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               aria-required="true"
             >
-              <option value="income">Income</option>
+              <option value="revenue">Revenue</option>
               <option value="expense">Expense</option>
             </select>
           </div>
 
           <div>
             <label htmlFor="trans-description" className="block mb-1.5 text-sm font-medium text-gray-700">Description</label>
-            <input 
+            <input
               id="trans-description"
-              type="text" 
-              value={description} 
-              onChange={(e) => setDescription(e.target.value)} 
-              className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
-              required 
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              required
               aria-required="true"
             />
           </div>
@@ -143,26 +132,26 @@ const EditTransactionModal = ({ isOpen, onClose, onTransactionUpdated, transacti
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label htmlFor="trans-amount" className="block mb-1.5 text-sm font-medium text-gray-700">Amount (ETB)</label>
-              <input 
+              <input
                 id="trans-amount"
-                type="number" 
-                step="0.01" 
-                value={amount} 
-                onChange={(e) => setAmount(e.target.value)} 
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
-                required 
+                type="number"
+                step="0.01"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                required
                 aria-required="true"
               />
             </div>
             <div>
               <label htmlFor="trans-date" className="block mb-1.5 text-sm font-medium text-gray-700">Date</label>
-              <input 
+              <input
                 id="trans-date"
-                type="date" 
-                value={date} 
-                onChange={(e) => setDate(e.target.value)} 
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
-                required 
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                required
                 aria-required="true"
               />
             </div>
@@ -185,10 +174,10 @@ const EditTransactionModal = ({ isOpen, onClose, onTransactionUpdated, transacti
 
           <div>
             <label htmlFor="trans-status" className="block mb-1.5 text-sm font-medium text-gray-700">Status</label>
-            <select 
+            <select
               id="trans-status"
-              value={status} 
-              onChange={(e) => setStatus(e.target.value as 'completed' | 'pending')} 
+              value={status}
+              onChange={(e) => setStatus(e.target.value as 'completed' | 'pending')}
               className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <option value="completed">Completed</option>
@@ -198,9 +187,9 @@ const EditTransactionModal = ({ isOpen, onClose, onTransactionUpdated, transacti
 
           <div className="flex items-center justify-end space-x-3 pt-4 border-t border-gray-200">
             <button type="button" onClick={onClose} className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Cancel</button>
-            <button 
-              type="submit" 
-              disabled={loading} 
+            <button
+              type="submit"
+              disabled={loading}
               aria-label={loading ? 'Updating transaction' : 'Update transaction'}
               className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50"
             >

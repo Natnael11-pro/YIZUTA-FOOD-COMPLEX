@@ -1,7 +1,18 @@
+/* eslint-disable react-hooks/set-state-in-effect */
 import { useState, useEffect, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { supabase } from '../../config/supabase'
 import { useAuth } from '../../context/AuthContext'
-import { Plus, Edit2, Trash2, FileText, UserPlus, Printer, DollarSign } from 'lucide-react'
+import {
+  Plus, Edit2, Trash2, FileText, UserPlus, Printer, DollarSign,
+  ShoppingCart, Users, TrendingUp, BarChart3, PieChart as PieIcon,
+  Clock, Award
+} from 'lucide-react'
+import {
+  PieChart as RechartsPie, Pie, Cell, ResponsiveContainer,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
+  LineChart, Line
+} from 'recharts'
 import AddCustomerModal from '../../components/AddCustomerModal'
 import PaymentReceiptModal from '../../components/PaymentReceiptModal'
 
@@ -10,6 +21,8 @@ interface Customer {
   name: string
   company: string | null
   email: string | null
+  phone?: string | null
+  status?: string
 }
 
 interface SalesOrder {
@@ -39,25 +52,46 @@ interface InventoryItem {
   quantity: number
   unit: string
   category: string
-  location?: string // ✅ NEW: Location field
+  location?: string
+  created_at?: string
 }
+
+interface Payment {
+  id: string
+  order_id: string
+  customer_id: string
+  receipt_number: string
+  payment_method: string
+  amount_paid: number
+  notes: string | null
+  created_at: string
+  customers?: { name: string; company: string | null }
+}
+
+type View = 'dashboard' | 'orders' | 'customers' | 'invoices' | 'gatepasses' | 'payments'
 
 const SalesPage = () => {
   const { userRole } = useAuth()
-  const canModifyOrders = userRole === 'sales'
+  const canModifyOrders = userRole === 'sales' 
+
+  // ✅ Read-only: the sidebar drives navigation by changing the URL (?view=...)
+  const [searchParams] = useSearchParams()
+  const view = (searchParams.get('view') as View) || 'dashboard'
 
   const [orders, setOrders] = useState<SalesOrder[]>([])
   const [customers, setCustomers] = useState<Customer[]>([])
   const [inventory, setInventory] = useState<InventoryItem[]>([])
+  const [payments, setPayments] = useState<Payment[]>([])
   const [loading, setLoading] = useState(true)
   const [isCreating, setIsCreating] = useState(false)
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false)
   const [editingOrder, setEditingOrder] = useState<SalesOrder | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
-  
+
   const [paymentModalOpen, setPaymentModalOpen] = useState(false)
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
 
+  // Order form state
   const [customerId, setCustomerId] = useState('')
   const [product, setProduct] = useState('')
   const [quantity, setQuantity] = useState('')
@@ -69,13 +103,14 @@ const SalesPage = () => {
   const [quantityUnit, setQuantityUnit] = useState('Boxes')
   const [stockError, setStockError] = useState('')
 
-  useEffect(() => {
-    const fetchData = async () => {
+  const fetchData = useCallback(async () => {
+    setLoading(true)
+    try {
       const { data: ordersData } = await supabase
         .from('sales_orders')
         .select('*, customers:customer_id(name, company, email)')
         .order('order_date', { ascending: false })
-      
+
       const { data: customersData } = await supabase
         .from('customers')
         .select('*')
@@ -83,41 +118,39 @@ const SalesPage = () => {
 
       const { data: inventoryData } = await supabase
         .from('inventory')
-        .select('id, item_name, quantity, unit, category, location') // ✅ NEW: Select location
-        .gt('quantity', 0)
+        .select('id, item_name, quantity, unit, category, location, created_at')
         .order('item_name', { ascending: true })
+
+      const { data: paymentsData } = await supabase
+        .from('payments')
+        .select('*, customers:customer_id(name, company)')
+        .order('created_at', { ascending: false })
+        .limit(50)
 
       if (ordersData) setOrders(ordersData)
       if (customersData) setCustomers(customersData)
-      if (inventoryData) {
-        setInventory(inventoryData)
-        console.log('✅ Inventory loaded:', inventoryData)
-      }
+      if (inventoryData) setInventory(inventoryData)
+      if (paymentsData) setPayments(paymentsData)
+    } catch (error) {
+      console.error('Error fetching data:', error)
+    } finally {
       setLoading(false)
     }
-
-    fetchData()
   }, [])
 
-  // ✅ FIXED: Wrapped in useCallback to fix ESLint exhaustive-deps warning
+  useEffect(() => { fetchData() }, [fetchData])
+
   const getTotalAvailableQuantity = useCallback((productName: string) => {
-    const matchingItems = inventory.filter(item => 
+    const matchingItems = inventory.filter(item =>
       item.item_name.toLowerCase().trim() === productName.toLowerCase().trim()
     )
-    const total = matchingItems.reduce((sum, item) => sum + item.quantity, 0)
-    console.log(`📦 Total available for "${productName}":`, total, 'Items found:', matchingItems.length)
-    return total
+    return matchingItems.reduce((sum, item) => sum + item.quantity, 0)
   }, [inventory])
 
   useEffect(() => {
     const checkStock = async () => {
-      if (!product) {
-        setStockError('')
-        return
-      }
-
+      if (!product) { setStockError(''); return }
       const totalAvailable = getTotalAvailableQuantity(product)
-      
       if (totalAvailable === 0) {
         setStockError('Product not found in inventory. Please check spelling.')
       } else {
@@ -126,68 +159,50 @@ const SalesPage = () => {
           setStockError(`Insufficient stock! Only ${totalAvailable} ${quantityUnit} available in total.`)
         } else {
           setStockError('')
-          // Set unit from first matching item
-          const firstMatch = inventory.find(item => 
+          const firstMatch = inventory.find(item =>
             item.item_name.toLowerCase().trim() === product.toLowerCase().trim()
           )
           if (firstMatch?.unit) setQuantityUnit(firstMatch.unit)
         }
       }
     }
-
-    const timer = setTimeout(() => {
-      checkStock()
-    }, 500)
-
+    const timer = setTimeout(() => { checkStock() }, 500)
     return () => clearTimeout(timer)
   }, [product, quantity, inventory, quantityUnit, getTotalAvailableQuantity])
 
-  // ✅ FIXED: Initialize orderNumber with empty string to fix "used before assigned" error
   const generateOrderNumber = async () => {
     const today = new Date()
     const year = today.getFullYear()
     const month = String(today.getMonth() + 1).padStart(2, '0')
     const day = String(today.getDate()).padStart(2, '0')
-    
-    // Get the count of orders today to create sequential number
+
     const { data: todayOrders } = await supabase
       .from('sales_orders')
       .select('order_number')
       .gte('order_date', `${year}-${month}-${day}`)
       .lt('order_date', `${year}-${month}-${day}T23:59:59.999Z`)
-    
-    // ✅ FIXED: Initialize with empty string to satisfy TypeScript
+
     let orderNumber = ''
     let isUnique = false
     let attempts = 0
-    
+
     while (!isUnique && attempts < 10) {
       const orderCount = (todayOrders?.length || 0) + 1 + attempts
       const sequentialNum = String(orderCount).padStart(4, '0')
       orderNumber = `ORD-${year}-${month}-${day}-${sequentialNum}`
-      
-      // Check if this order number already exists
       const { data: existing } = await supabase
         .from('sales_orders')
         .select('id')
         .eq('order_number', orderNumber)
         .single()
-      
-      if (!existing) {
-        isUnique = true
-      } else {
-        attempts++
-        console.warn(`Order number ${orderNumber} exists, trying next...`)
-      }
+      if (!existing) isUnique = true
+      else attempts++
     }
-    
+
     if (!isUnique) {
-      // Fallback: use timestamp for uniqueness
       const timestamp = Date.now().toString().slice(-6)
       orderNumber = `ORD-${year}-${month}-${day}-${timestamp}`
     }
-    
-    console.log(`Generated order number: ${orderNumber}`)
     return orderNumber
   }
 
@@ -206,12 +221,8 @@ const SalesPage = () => {
     setStockError('')
   }
 
-  // ✅ UPDATED: Deduct inventory from multiple items with same name (FIFO)
   const deductInventory = async (productName: string, quantityToDeduct: number) => {
     try {
-      console.log(`🔻 Deducting ${quantityToDeduct} of "${productName}" from inventory`)
-      
-      // Get all items with this name, ordered by created_at (FIFO)
       const { data: items, error: fetchError } = await supabase
         .from('inventory')
         .select('id, item_name, quantity')
@@ -220,37 +231,19 @@ const SalesPage = () => {
         .order('created_at', { ascending: true })
 
       if (fetchError) throw fetchError
-      if (!items || items.length === 0) {
-        console.warn(`️ No inventory items found for "${productName}"`)
-        return
-      }
-
-      console.log(` Found ${items.length} inventory items to deduct from`)
+      if (!items || items.length === 0) return
 
       let remainingToDeduct = quantityToDeduct
-
       for (const item of items) {
         if (remainingToDeduct <= 0) break
-
         const deductAmount = Math.min(item.quantity, remainingToDeduct)
         const newQuantity = item.quantity - deductAmount
-
         const { error: updateError } = await supabase
           .from('inventory')
-          .update({ 
-            quantity: newQuantity,
-            updated_at: new Date().toISOString()
-          })
+          .update({ quantity: newQuantity, updated_at: new Date().toISOString() })
           .eq('id', item.id)
-
         if (updateError) throw updateError
-
-        console.log(`✅ Deducted ${deductAmount} from "${item.item_name}" (ID: ${item.id}). New quantity: ${newQuantity}`)
         remainingToDeduct -= deductAmount
-      }
-
-      if (remainingToDeduct > 0) {
-        console.error(`⚠️ Could not deduct full quantity. Remaining: ${remainingToDeduct}`)
       }
     } catch (error) {
       console.error('Failed to deduct inventory:', error)
@@ -258,36 +251,22 @@ const SalesPage = () => {
     }
   }
 
-  // ✅ UPDATED: Add inventory back when order is cancelled/deleted
   const addInventoryBack = async (productName: string, quantityToAdd: number) => {
     try {
-      console.log(`🔺 Adding ${quantityToAdd} of "${productName}" back to inventory`)
-      
-      // Add back to the first matching item
       const { data: items } = await supabase
         .from('inventory')
         .select('id, item_name, quantity')
         .ilike('item_name', productName)
         .order('created_at', { ascending: true })
 
-      if (!items || items.length === 0) {
-        console.warn(`⚠️ No inventory items found for "${productName}" to add back`)
-        return
-      }
-
+      if (!items || items.length === 0) return
       const firstItem = items[0]
       const newQuantity = firstItem.quantity + quantityToAdd
-
       const { error } = await supabase
         .from('inventory')
-        .update({ 
-          quantity: newQuantity,
-          updated_at: new Date().toISOString()
-        })
+        .update({ quantity: newQuantity, updated_at: new Date().toISOString() })
         .eq('id', firstItem.id)
-
       if (error) throw error
-      console.log(`✅ Added ${quantityToAdd} back to "${firstItem.item_name}". New quantity: ${newQuantity}`)
     } catch (error) {
       console.error('Failed to add inventory back:', error)
     }
@@ -298,11 +277,7 @@ const SalesPage = () => {
       alert('Please fill in all required fields')
       return
     }
-
-    if (stockError) {
-      alert('Cannot create order: ' + stockError)
-      return
-    }
+    if (stockError) { alert('Cannot create order: ' + stockError); return }
 
     const totalAmount = parseFloat(quantity) * parseFloat(unitPrice)
     const orderQuantity = parseFloat(quantity)
@@ -322,31 +297,13 @@ const SalesPage = () => {
         vehicle_plate_no: vehiclePlateNo || null,
         quantity_unit: quantityUnit
       })
-
       if (orderError) throw orderError
 
-      // ✅ Deduct from inventory if order is completed
-      if (status === 'completed') {
-        await deductInventory(product, orderQuantity)
-      }
+      if (status === 'completed') await deductInventory(product, orderQuantity)
 
       alert(`Order ${orderNumber} created successfully!`)
       resetForm()
-      
-      const { data: ordersData } = await supabase
-        .from('sales_orders')
-        .select('*, customers:customer_id(name, company, email)')
-        .order('order_date', { ascending: false })
-      if (ordersData) setOrders(ordersData)
-      
-      // Refresh inventory
-      const { data: inventoryData } = await supabase
-        .from('inventory')
-        .select('id, item_name, quantity, unit, category, location') // ✅ NEW: Select location
-        .gt('quantity', 0)
-        .order('item_name', { ascending: true })
-      if (inventoryData) setInventory(inventoryData)
-      
+      await fetchData()
     } catch (error) {
       alert('Error creating order: ' + (error as Error).message)
     }
@@ -354,7 +311,6 @@ const SalesPage = () => {
 
   const handleUpdateOrder = async () => {
     if (!editingOrder) return
-
     const totalAmount = parseFloat(quantity) * parseFloat(unitPrice)
     const newQuantity = parseFloat(quantity)
     const oldQuantity = editingOrder.quantity
@@ -364,29 +320,19 @@ const SalesPage = () => {
       const { error: orderError } = await supabase
         .from('sales_orders')
         .update({
-          customer_id: customerId,
-          product,
-          quantity: newQuantity,
-          unit_price: parseFloat(unitPrice),
-          total_amount: totalAmount,
-          order_date: orderDate,
-          status,
-          driver_name: driverName || null,
-          vehicle_plate_no: vehiclePlateNo || null,
+          customer_id: customerId, product, quantity: newQuantity,
+          unit_price: parseFloat(unitPrice), total_amount: totalAmount,
+          order_date: orderDate, status,
+          driver_name: driverName || null, vehicle_plate_no: vehiclePlateNo || null,
           quantity_unit: quantityUnit
         })
         .eq('id', editingOrder.id)
-
       if (orderError) throw orderError
 
-      // ✅ Update inventory if quantity or status changed
       if (status === 'completed') {
         if (editingOrder.status === 'completed') {
-          if (quantityDifference > 0) {
-            await deductInventory(product, quantityDifference)
-          } else if (quantityDifference < 0) {
-            await addInventoryBack(product, Math.abs(quantityDifference))
-          }
+          if (quantityDifference > 0) await deductInventory(product, quantityDifference)
+          else if (quantityDifference < 0) await addInventoryBack(product, Math.abs(quantityDifference))
         } else {
           await deductInventory(product, newQuantity)
         }
@@ -396,20 +342,7 @@ const SalesPage = () => {
 
       alert('Order updated successfully!')
       resetForm()
-      
-      const { data: ordersData } = await supabase
-        .from('sales_orders')
-        .select('*, customers:customer_id(name, company, email)')
-        .order('order_date', { ascending: false })
-      if (ordersData) setOrders(ordersData)
-      
-      const { data: inventoryData } = await supabase
-        .from('inventory')
-        .select('id, item_name, quantity, unit, category, location') // ✅ NEW: Select location
-        .gt('quantity', 0)
-        .order('item_name', { ascending: true })
-      if (inventoryData) setInventory(inventoryData)
-      
+      await fetchData()
     } catch (error) {
       alert('Error updating order: ' + (error as Error).message)
     }
@@ -426,25 +359,12 @@ const SalesPage = () => {
       const { error } = await supabase.from('sales_orders').delete().eq('id', id)
       if (error) throw error
 
-      // ✅ Add stock back if order was completed
       if (order && order.status === 'completed') {
         await addInventoryBack(order.product, order.quantity)
       }
 
       setDeleteConfirmId(null)
-      const { data: ordersData } = await supabase
-        .from('sales_orders')
-        .select('*, customers:customer_id(name, company, email)')
-        .order('order_date', { ascending: false })
-      if (ordersData) setOrders(ordersData)
-      
-      const { data: inventoryData } = await supabase
-        .from('inventory')
-        .select('id, item_name, quantity, unit, category, location') // ✅ NEW: Select location
-        .gt('quantity', 0)
-        .order('item_name', { ascending: true })
-      if (inventoryData) setInventory(inventoryData)
-      
+      await fetchData()
     } catch (error) {
       alert('Error deleting order: ' + (error as Error).message)
     }
@@ -501,14 +421,9 @@ const SalesPage = () => {
 
   const handleGenerateGatePass = (order: SalesOrder) => {
     const printWindow = window.open('', '_blank')
-    if (!printWindow) {
-      alert('Please allow popups to print the gate pass')
-      return
-    }
+    if (!printWindow) { alert('Please allow popups to print the gate pass'); return }
 
     const currentDate = new Date().toLocaleDateString()
-    
-    // ✅ NEW: Find the location of the product to print on the gate pass
     const productLocation = inventory.find(i => i.item_name.toLowerCase() === order.product.toLowerCase())?.location || 'Main Warehouse'
 
     const gatePassHTML = `
@@ -546,19 +461,14 @@ const SalesPage = () => {
         <body>
           <div class="gate-pass-container">
             <div class="header">
-              <div class="logo-section">
-                <h1>YIZUTA Food Complex</h1>
-                <p>Management System</p>
-              </div>
+              <div class="logo-section"><h1>YIZUTA Food Complex</h1><p>Management System</p></div>
               <div class="doc-info">
-                <table class="info-table">
-                  <tbody>
-                    <tr><td><strong>Document Title:</strong></td><td>DELIVERY NOTE & GATE PASS</td></tr>
-                    <tr><td><strong>Document No:</strong></td><td>GP-${order.order_number}</td></tr>
-                    <tr><td><strong>Date:</strong></td><td>${currentDate}</td></tr>
-                    <tr><td><strong>Page No:</strong></td><td>1 of 1</td></tr>
-                  </tbody>
-                </table>
+                <table class="info-table"><tbody>
+                  <tr><td><strong>Document Title:</strong></td><td>DELIVERY NOTE & GATE PASS</td></tr>
+                  <tr><td><strong>Document No:</strong></td><td>GP-${order.order_number}</td></tr>
+                  <tr><td><strong>Date:</strong></td><td>${currentDate}</td></tr>
+                  <tr><td><strong>Page No:</strong></td><td>1 of 1</td></tr>
+                </tbody></table>
               </div>
             </div>
             <div class="transport-info">
@@ -575,55 +485,24 @@ const SalesPage = () => {
             </div>
             <h3>Please release the following goods:</h3>
             <table class="goods-table">
-              <thead>
-                <tr>
-                  <th scope="col">S.No</th>
-                  <th scope="col">Category</th>
-                  <th scope="col">Product Name</th>
-                  <th scope="col">Quantity</th>
-                  <th scope="col">Unit</th>
-                  <th scope="col">Location</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>1</td>
-                  <td>Finished Good</td>
-                  <td>${order.product}</td>
-                  <td>${order.quantity}</td>
-                  <td>${order.quantity_unit || 'Boxes'}</td>
-                  <td>${productLocation}</td>
-                </tr>
-              </tbody>
+              <thead><tr>
+                <th>S.No</th><th>Category</th><th>Product Name</th><th>Quantity</th><th>Unit</th><th>Location</th>
+              </tr></thead>
+              <tbody><tr>
+                <td>1</td><td>Finished Good</td><td>${order.product}</td>
+                <td>${order.quantity}</td><td>${order.quantity_unit || 'Boxes'}</td><td>${productLocation}</td>
+              </tr></tbody>
             </table>
             <div class="signatures">
-              <div class="sig-box">
-                <p><strong>Prepared By (Sales):</strong></p><br />
-                <p>Sign: __________________</p>
-                <p>Date: ${currentDate}</p>
-              </div>
-              <div class="sig-box">
-                <p><strong>Issued By (Warehouse):</strong></p><br />
-                <p>Sign: __________________</p>
-                <p>Date: ${currentDate}</p>
-              </div>
-              <div class="sig-box">
-                <p><strong>Received By (Driver):</strong></p><br />
-                <p>Sign: __________________</p>
-                <p>Date: ${currentDate}</p>
-              </div>
+              <div class="sig-box"><p><strong>Prepared By (Sales):</strong></p><br/><p>Sign: __________________</p><p>Date: ${currentDate}</p></div>
+              <div class="sig-box"><p><strong>Issued By (Warehouse):</strong></p><br/><p>Sign: __________________</p><p>Date: ${currentDate}</p></div>
+              <div class="sig-box"><p><strong>Received By (Driver):</strong></p><br/><p>Sign: __________________</p><p>Date: ${currentDate}</p></div>
             </div>
             <div class="gate-section">
               <h3>FOR GATE KEEPER USE ONLY</h3>
               <div class="gate-grid">
-                <div>
-                  <p><strong>Check In Time:</strong> ________________</p>
-                  <p><strong>Check Out Time:</strong> ________________</p>
-                </div>
-                <div>
-                  <p><strong>Gate Keeper Sign:</strong> __________________</p>
-                  <p><strong>Security Stamp:</strong></p>
-                </div>
+                <div><p><strong>Check In Time:</strong> ________________</p><p><strong>Check Out Time:</strong> ________________</p></div>
+                <div><p><strong>Gate Keeper Sign:</strong> __________________</p><p><strong>Security Stamp:</strong></p></div>
               </div>
             </div>
           </div>
@@ -635,14 +514,12 @@ const SalesPage = () => {
         </body>
       </html>
     `
-
     printWindow.document.write(gatePassHTML)
     printWindow.document.close()
   }
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-ET', { style: 'currency', currency: 'ETB' }).format(amount)
-  }
+  const formatCurrency = (amount: number) =>
+    new Intl.NumberFormat('en-ET', { style: 'currency', currency: 'ETB' }).format(amount)
 
   const getStatusBadge = (status: string) => {
     const colors: Record<string, string> = {
@@ -654,438 +531,499 @@ const SalesPage = () => {
     return colors[status] || 'bg-gray-100 text-gray-700'
   }
 
-  if (isCreating) {
-    return (
-      <div className="space-y-6">
-        <div className="flex items-center justify-between">
-          <h1 className="text-3xl font-bold text-gray-900">
-            {editingOrder ? 'Edit Sales Order' : 'Create Sales Order'}
-          </h1>
-          <button onClick={resetForm} className="text-gray-600 hover:text-gray-900">Cancel</button>
-        </div>
+  // ✅ Dashboard calculations
+  const totalRevenue = orders.reduce((sum, o) => sum + o.total_amount, 0)
+  const completedOrders = orders.filter(o => o.status === 'completed')
+  const totalCompletedRevenue = completedOrders.reduce((sum, o) => sum + o.total_amount, 0)
+  const avgOrderValue = orders.length > 0 ? totalRevenue / orders.length : 0
 
-        <div className="bg-white border border-gray-200 rounded-xl p-6 space-y-4">
-          <div>
-            <label htmlFor="customer" className="block mb-1.5 text-sm font-medium text-gray-700">Customer</label>
-            <select 
-              id="customer"
-              value={customerId} 
-              onChange={(e) => setCustomerId(e.target.value)} 
-              className="w-full px-4 py-2.5 border border-gray-300 rounded-lg"
-              aria-required="true"
-            >
-              <option value="">Select a customer...</option>
-              {customers.map(customer => (
-                <option key={customer.id} value={customer.id}>
-                  {customer.name} {customer.company ? `(${customer.company})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+  // ✅ Plain consts (no useMemo) → fixes preserve-manual-memoization
+  const revenueByProduct = (() => {
+    const map = new Map<string, number>()
+    completedOrders.forEach(o => { map.set(o.product, (map.get(o.product) || 0) + o.total_amount) })
+    return Array.from(map.entries()).map(([name, value]) => ({ name, value: Math.round(value) }))
+  })()
 
-          <div>
-            <label htmlFor="product" className="block mb-1.5 text-sm font-medium text-gray-700">Product Name (Finished Goods)</label>
-            <input 
-              id="product"
-              type="text" 
-              value={product} 
-              onChange={(e) => setProduct(e.target.value)} 
-              placeholder="Type product name (e.g., Short-cut Pasta)..." 
-              className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" 
-              required 
-              aria-required="true"
-            />
-            {product && inventory.length > 0 && (
-              <div className="mt-2 p-2 bg-blue-50 border border-blue-200 rounded text-xs">
-                <p className="font-medium text-blue-900">Available in Warehouse:</p>
-                <ul className="mt-1 space-y-1">
-                  {inventory.map((item, idx) => (
-                    <li key={idx} className="text-blue-700">
-                      {/* ✅ NEW: Show location in the available list */}
-                      {item.item_name} - {item.quantity} {item.unit} available {item.location ? `(Loc: ${item.location})` : ''}
-                    </li>
-                  ))}
-                </ul>
-                <p className="font-medium text-blue-900 mt-2">
-                  Total Available: {getTotalAvailableQuantity(product)} {quantityUnit}
-                </p>
-              </div>
-            )}
-            {stockError && (
-              <p className="text-xs mt-1 font-medium text-red-600">
-                {stockError}
-              </p>
-            )}
-          </div>
+  const orderStatusData = (() => {
+    const counts: Record<string, number> = {}
+    orders.forEach(o => { counts[o.status] = (counts[o.status] || 0) + 1 })
+    const colorMap: Record<string, string> = {
+      pending: '#f59e0b', processing: '#3b82f6', completed: '#10b981', cancelled: '#ef4444'
+    }
+    return Object.entries(counts).map(([name, value]) => ({
+      name: name.charAt(0).toUpperCase() + name.slice(1), value, color: colorMap[name] || '#6b7280'
+    }))
+  })()
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="quantity" className="block mb-1.5 text-sm font-medium text-gray-700">Quantity</label>
-              <input 
-                id="quantity"
-                type="number" 
-                value={quantity} 
-                onChange={(e) => setQuantity(e.target.value)} 
-                className={`w-full px-4 py-2.5 border rounded-lg ${
-                  stockError ? 'border-red-300 bg-red-50' : 'border-gray-300'
-                }`} 
-                required 
-                aria-required="true"
-              />
-            </div>
-            <div>
-              <label htmlFor="unit" className="block mb-1.5 text-sm font-medium text-gray-700">Unit</label>
-              <select 
-                id="unit"
-                value={quantityUnit} 
-                onChange={(e) => setQuantityUnit(e.target.value)} 
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                <option value="Boxes">Boxes</option>
-                <option value="Packs">Packs</option>
-                <option value="Bags">Bags</option>
-                <option value="Cartons">Cartons</option>
-                <option value="Sacks">Sacks</option>
-                <option value="Pieces">Pieces</option>
-                <option value="Kilograms">Kilograms (kg)</option>
-              </select>
-            </div>
-          </div>
+  const salesTrendData = [...orders].slice(0, 10).reverse().map(o => ({
+    name: o.order_number.split('-').pop() || o.order_number,
+    revenue: o.total_amount
+  }))
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="unit-price" className="block mb-1.5 text-sm font-medium text-gray-700">Unit Price (ETB)</label>
-              <input 
-                id="unit-price"
-                type="number" 
-                step="0.01" 
-                value={unitPrice} 
-                onChange={(e) => setUnitPrice(e.target.value)} 
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" 
-                required 
-                aria-required="true"
-              />
-            </div>
-            <div>
-              <label htmlFor="order-date" className="block mb-1.5 text-sm font-medium text-gray-700">Order Date</label>
-              <input 
-                id="order-date"
-                type="date" 
-                value={orderDate} 
-                onChange={(e) => setOrderDate(e.target.value)} 
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" 
-                required 
-                aria-required="true"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="status" className="block mb-1.5 text-sm font-medium text-gray-700">Status</label>
-            <select 
-              id="status"
-              value={status} 
-              onChange={(e) => setStatus(e.target.value)} 
-              className="w-full px-4 py-2.5 border border-gray-300 rounded-lg"
-            >
-              <option value="pending">Pending</option>
-              <option value="processing">Processing</option>
-              <option value="completed">Completed</option>
-              <option value="cancelled">Cancelled</option>
-            </select>
-          </div>
-
-          <div className="border-t pt-4">
-            <h3 className="text-sm font-semibold text-gray-900 mb-3">Delivery Details (For Gate Pass)</h3>
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="driver-name" className="block mb-1.5 text-sm font-medium text-gray-700">Driver Name</label>
-                <input 
-                  id="driver-name"
-                  type="text" 
-                  value={driverName} 
-                  onChange={(e) => setDriverName(e.target.value)} 
-                  placeholder="Optional" 
-                  className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" 
-                />
-              </div>
-              <div>
-                <label htmlFor="vehicle-plate" className="block mb-1.5 text-sm font-medium text-gray-700">Vehicle Plate No.</label>
-                <input 
-                  id="vehicle-plate"
-                  type="text" 
-                  value={vehiclePlateNo} 
-                  onChange={(e) => setVehiclePlateNo(e.target.value)} 
-                  placeholder="Optional" 
-                  className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" 
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-end space-x-3 pt-4 border-t">
-            <button 
-              onClick={resetForm} 
-              className="px-4 py-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200"
-            >
-              Cancel
-            </button>
-            <button 
-              onClick={editingOrder ? handleUpdateOrder : handleCreateOrder} 
-              disabled={!!stockError}
-              className={`px-4 py-2 text-white rounded-lg ${
-                stockError ? 'bg-gray-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700'
-              }`}
-            >
-              {editingOrder ? 'Update Order' : 'Create Order'}
-            </button>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  return (
+  const renderDashboard = () => (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900">Sales Management</h1>
-          <p className="text-sm text-gray-500">Customer management and sales orders</p>
-        </div>
-        {canModifyOrders && (
-          <button 
-            onClick={() => setIsCreating(true)} 
-            className="flex items-center px-4 py-2 text-white bg-blue-600 rounded-lg hover:bg-blue-700"
-          >
-            <Plus className="w-4 h-4 mr-2" aria-hidden="true" /> New Order
-          </button>
-        )}
-      </div>
-
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="p-6 bg-white border border-gray-200 rounded-xl">
+          <div className="flex items-center justify-between mb-3"><Users className="w-10 h-10 text-blue-600" aria-hidden="true" /></div>
           <p className="text-sm text-gray-500">Total Customers</p>
           <p className="text-2xl font-bold text-gray-900">{customers.length}</p>
-          <p className="text-xs text-green-600">{customers.length} active</p>
         </div>
         <div className="p-6 bg-white border border-gray-200 rounded-xl">
+          <div className="flex items-center justify-between mb-3"><ShoppingCart className="w-10 h-10 text-green-600" aria-hidden="true" /></div>
           <p className="text-sm text-gray-500">Total Orders</p>
           <p className="text-2xl font-bold text-gray-900">{orders.length}</p>
-          <p className="text-xs text-green-600"> +15.3%</p>
         </div>
         <div className="p-6 bg-white border border-gray-200 rounded-xl">
+          <div className="flex items-center justify-between mb-3"><TrendingUp className="w-10 h-10 text-purple-600" aria-hidden="true" /></div>
           <p className="text-sm text-gray-500">Total Revenue</p>
-          <p className="text-2xl font-bold text-gray-900">
-            {formatCurrency(orders.reduce((sum, order) => sum + order.total_amount, 0))}
-          </p>
-          <p className="text-xs text-green-600"> +12.5%</p>
+          <p className="text-2xl font-bold text-gray-900">{formatCurrency(totalCompletedRevenue)}</p>
         </div>
         <div className="p-6 bg-white border border-gray-200 rounded-xl">
+          <div className="flex items-center justify-between mb-3"><Award className="w-10 h-10 text-orange-600" aria-hidden="true" /></div>
           <p className="text-sm text-gray-500">Avg Order Value</p>
-          <p className="text-2xl font-bold text-gray-900">
-            {formatCurrency(orders.length > 0 ? orders.reduce((sum, order) => sum + order.total_amount, 0) / orders.length : 0)}
-          </p>
-          <p className="text-xs text-green-600">↗ +8.2%</p>
+          <p className="text-2xl font-bold text-gray-900">{formatCurrency(avgOrderValue)}</p>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white border border-gray-200 rounded-xl overflow-hidden">
-          <div className="p-6 border-b border-gray-200">
-            <h2 className="text-lg font-semibold text-gray-900">Recent Orders</h2>
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-6"><BarChart3 className="w-5 h-5 text-blue-600" /><h3 className="text-lg font-semibold text-gray-900">Revenue by Product</h3></div>
+          {revenueByProduct.length === 0 ? <p className="text-gray-500 text-center py-8">No completed orders</p> : (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={revenueByProduct}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                  <YAxis />
+                  <Tooltip formatter={(value) => formatCurrency(Number(value))} />
+                  <Bar dataKey="value" fill="#3b82f6" name="Revenue (ETB)" />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-6"><PieIcon className="w-5 h-5 text-green-600" /><h3 className="text-lg font-semibold text-gray-900">Order Status</h3></div>
+          {orderStatusData.length === 0 ? <p className="text-gray-500 text-center py-8">No orders</p> : (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <RechartsPie>
+                  <Pie data={orderStatusData} cx="50%" cy="50%" innerRadius={50} outerRadius={80} paddingAngle={5} dataKey="value">
+                    {orderStatusData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.color} />)}
+                  </Pie>
+                  <Tooltip />
+                </RechartsPie>
+              </ResponsiveContainer>
+              <div className="flex justify-center gap-4 mt-2">
+                {orderStatusData.map((item, index) => (
+                  <div key={index} className="flex items-center gap-1">
+                    <div className="w-3 h-3 rounded-full" style={{ backgroundColor: item.color }} />
+                    <span className="text-xs text-gray-600">{item.name}: {item.value}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-6"><TrendingUp className="w-5 h-5 text-purple-600" /><h3 className="text-lg font-semibold text-gray-900">Sales Trend</h3></div>
+          {salesTrendData.length === 0 ? <p className="text-gray-500 text-center py-8">No sales data</p> : (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={salesTrendData}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                  <YAxis />
+                  <Tooltip formatter={(value) => formatCurrency(Number(value))} />
+                  <Line type="monotone" dataKey="revenue" stroke="#8b5cf6" strokeWidth={2} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-4"><Clock className="w-5 h-5 text-blue-600" /><h3 className="text-lg font-semibold text-gray-900">Recent Orders</h3></div>
+          <div className="space-y-3">
+            {orders.slice(0, 5).map(order => (
+              <div key={order.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                <div>
+                  <p className="text-sm font-medium text-gray-900">{order.order_number}</p>
+                  <p className="text-xs text-gray-500">{order.customers?.name || 'N/A'} • {order.product}</p>
+                </div>
+                <div className="text-right">
+                  <p className="text-sm font-medium text-gray-900">{formatCurrency(order.total_amount)}</p>
+                  <span className={`px-2 py-0.5 text-xs font-medium rounded-full ${getStatusBadge(order.status)}`}>{order.status}</span>
+                </div>
+              </div>
+            ))}
           </div>
+        </div>
+
+        <div className="bg-white border border-gray-200 rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-4"><Users className="w-5 h-5 text-green-600" /><h3 className="text-lg font-semibold text-gray-900">Top Customers</h3></div>
+          <div className="space-y-3">
+            {customers.slice(0, 5).map(customer => {
+              const customerOrders = orders.filter(o => o.customer_id === customer.id && o.status === 'completed')
+              const totalSpent = customerOrders.reduce((sum, o) => sum + o.total_amount, 0)
+              return (
+                <div key={customer.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center text-white font-semibold text-sm">{customer.name.charAt(0).toUpperCase()}</div>
+                    <div>
+                      <p className="text-sm font-medium text-gray-900">{customer.name}</p>
+                      <p className="text-xs text-gray-500">{customer.company || customer.email}</p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-sm font-medium text-gray-900">{formatCurrency(totalSpent)}</p>
+                    <p className="text-xs text-gray-500">{customerOrders.length} orders</p>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+
+  const renderOrders = () => (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-gray-900">Sales Orders</h2>
+        {canModifyOrders && !isCreating && (
+          <button onClick={() => setIsCreating(true)} className="flex items-center px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700">
+            <Plus className="w-4 h-4 mr-2" /> New Order
+          </button>
+        )}
+      </div>
+
+      {isCreating && (
+        <div className="bg-white border border-gray-200 rounded-xl p-6 space-y-4">
+          <h3 className="text-lg font-semibold text-gray-900">{editingOrder ? 'Edit Order' : 'Create New Order'}</h3>
+          <div>
+            <label className="block mb-1.5 text-sm font-medium text-gray-700">Customer</label>
+            <select value={customerId} onChange={(e) => setCustomerId(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" required>
+              <option value="">Select a customer...</option>
+              {customers.map(c => <option key={c.id} value={c.id}>{c.name} {c.company ? `(${c.company})` : ''}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block mb-1.5 text-sm font-medium text-gray-700">Product Name</label>
+            <input type="text" value={product} onChange={(e) => setProduct(e.target.value)} placeholder="Type product name..." className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" required />
+            {product && inventory.length > 0 && (
+              <div className="mt-2 p-2 bg-blue-50 border border-blue-200 rounded text-xs">
+                <p className="font-medium text-blue-900">Available in Warehouse:</p>
+                <ul className="mt-1 space-y-1">
+                  {inventory.filter(i => i.item_name.toLowerCase().includes(product.toLowerCase())).map((item, idx) => (
+                    <li key={idx} className="text-blue-700">{item.item_name} - {item.quantity} {item.unit} available {item.location ? `(Loc: ${item.location})` : ''}</li>
+                  ))}
+                </ul>
+                <p className="font-medium text-blue-900 mt-2">Total Available: {getTotalAvailableQuantity(product)} {quantityUnit}</p>
+              </div>
+            )}
+            {stockError && <p className="text-xs mt-1 font-medium text-red-600">{stockError}</p>}
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block mb-1.5 text-sm font-medium text-gray-700">Quantity</label>
+              <input type="number" value={quantity} onChange={(e) => setQuantity(e.target.value)} className={`w-full px-4 py-2.5 border rounded-lg ${stockError ? 'border-red-300 bg-red-50' : 'border-gray-300'}`} required />
+            </div>
+            <div>
+              <label className="block mb-1.5 text-sm font-medium text-gray-700">Unit</label>
+              <select value={quantityUnit} onChange={(e) => setQuantityUnit(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg">
+                <option value="Boxes">Boxes</option><option value="Packs">Packs</option><option value="Bags">Bags</option>
+                <option value="Cartons">Cartons</option><option value="Sacks">Sacks</option><option value="Pieces">Pieces</option>
+                <option value="Kilograms">Kilograms (kg)</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block mb-1.5 text-sm font-medium text-gray-700">Unit Price (ETB)</label>
+              <input type="number" step="0.01" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" required />
+            </div>
+            <div>
+              <label className="block mb-1.5 text-sm font-medium text-gray-700">Order Date</label>
+              <input type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" required />
+            </div>
+          </div>
+          <div>
+            <label className="block mb-1.5 text-sm font-medium text-gray-700">Status</label>
+            <select value={status} onChange={(e) => setStatus(e.target.value)} className="w-full px-4 py-2.5 border border-gray-300 rounded-lg">
+              <option value="pending">Pending</option><option value="processing">Processing</option>
+              <option value="completed">Completed</option><option value="cancelled">Cancelled</option>
+            </select>
+          </div>
+          <div className="border-t pt-4">
+            <h4 className="text-sm font-semibold text-gray-900 mb-3">Delivery Details (For Gate Pass)</h4>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block mb-1.5 text-sm font-medium text-gray-700">Driver Name</label>
+                <input type="text" value={driverName} onChange={(e) => setDriverName(e.target.value)} placeholder="Optional" className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" />
+              </div>
+              <div>
+                <label className="block mb-1.5 text-sm font-medium text-gray-700">Vehicle Plate No.</label>
+                <input type="text" value={vehiclePlateNo} onChange={(e) => setVehiclePlateNo(e.target.value)} placeholder="Optional" className="w-full px-4 py-2.5 border border-gray-300 rounded-lg" />
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center justify-end space-x-3 pt-4 border-t">
+            <button onClick={resetForm} className="px-4 py-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200">Cancel</button>
+            <button onClick={editingOrder ? handleUpdateOrder : handleCreateOrder} disabled={!!stockError} className={`px-4 py-2 text-white rounded-lg ${stockError ? 'bg-gray-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700'}`}>
+              {editingOrder ? 'Update Order' : 'Create Order'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
           <table className="w-full">
-            <thead className="bg-gray-50 border-b">
+            <thead className="bg-gray-50 border-b border-gray-200">
               <tr>
                 <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Order #</th>
                 <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Customer</th>
                 <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Product</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quantity</th>
                 <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Amount</th>
                 <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
                 <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
-              {loading ? (
-                <tr><td colSpan={6} className="px-6 py-8 text-center">Loading...</td></tr>
-              ) : orders.length === 0 ? (
-                <tr><td colSpan={6} className="px-6 py-8 text-center">No orders yet</td></tr>
-              ) : (
-                orders.map((order) => (
-                  <tr key={order.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-4 font-medium text-gray-900">{order.order_number}</td>
-                    <td className="px-6 py-4">
-                      <div className="text-sm text-gray-900">{order.customers?.name || 'N/A'}</div>
-                      <div className="text-xs text-gray-500">{order.customers?.company || 'N/A'}</div>
-                    </td>
-                    <td className="px-6 py-4 text-sm text-gray-700">{order.product}</td>
-                    <td className="px-6 py-4 text-sm font-medium text-gray-900">
-                      {formatCurrency(order.total_amount)}
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getStatusBadge(order.status)}`}>
-                        {order.status.charAt(0).toUpperCase() + order.status.slice(1)}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="flex items-center space-x-2">
-                        {canModifyOrders && (
-                          <>
-                            <button 
-                              onClick={() => handleEditOrder(order)} 
-                              aria-label={`Edit order ${order.order_number}`}
-                              className="p-1.5 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition" 
-                              title="Edit order"
-                            >
-                              <Edit2 className="w-4 h-4" aria-hidden="true" />
-                            </button>
-                            {deleteConfirmId === order.id ? (
-                              <div className="flex items-center space-x-1">
-                                <button 
-                                  onClick={() => handleDeleteOrder(order.id)} 
-                                  className="px-2 py-1 text-xs text-white bg-red-600 rounded hover:bg-red-700"
-                                >
-                                  Confirm
-                                </button>
-                                <button 
-                                  onClick={() => setDeleteConfirmId(null)} 
-                                  className="px-2 py-1 text-xs text-gray-600 bg-gray-100 rounded hover:bg-gray-200"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            ) : (
-                              <button 
-                                onClick={() => setDeleteConfirmId(order.id)} 
-                                aria-label={`Delete order ${order.order_number}`}
-                                className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition" 
-                                title="Delete order"
-                              >
-                                <Trash2 className="w-4 h-4" aria-hidden="true" />
-                              </button>
-                            )}
-                          </>
-                        )}
-                        {order.status === 'completed' && (
-                          <>
-                            <button 
-                              onClick={() => downloadInvoice(order)} 
-                              aria-label={`Download invoice for order ${order.order_number}`}
-                              className="p-1.5 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition" 
-                              title="Download Invoice"
-                            >
-                              <FileText className="w-4 h-4" aria-hidden="true" />
-                            </button>
-                            <button 
-                              onClick={() => handleGenerateGatePass(order)} 
-                              aria-label={`Print gate pass for order ${order.order_number}`}
-                              className="p-1.5 text-gray-500 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition" 
-                              title="Print Gate Pass"
-                            >
-                              <Printer className="w-4 h-4" aria-hidden="true" />
-                            </button>
-                            
-                            {order.payment_status !== 'paid' && (
-                              <button 
-                                onClick={() => handleRecordPayment(order.id)} 
-                                className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition" 
-                                title="Record Payment"
-                              >
-                                <DollarSign className="w-4 h-4" aria-hidden="true" />
-                              </button>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
+              {loading ? <tr><td colSpan={7} className="px-6 py-8 text-center text-gray-500">Loading...</td></tr> :
+                orders.length === 0 ? <tr><td colSpan={7} className="px-6 py-8 text-center text-gray-500">No orders yet</td></tr> :
+                  orders.map((order) => (
+                    <tr key={order.id} className="hover:bg-gray-50">
+                      <td className="px-6 py-4 font-medium text-gray-900">{order.order_number}</td>
+                      <td className="px-6 py-4"><div className="text-sm text-gray-900">{order.customers?.name || 'N/A'}</div><div className="text-xs text-gray-500">{order.customers?.company || 'N/A'}</div></td>
+                      <td className="px-6 py-4 text-sm text-gray-700">{order.product}</td>
+                      <td className="px-6 py-4 text-sm text-gray-600">{order.quantity} {order.quantity_unit || 'Boxes'}</td>
+                      <td className="px-6 py-4 text-sm font-medium text-gray-900">{formatCurrency(order.total_amount)}</td>
+                      <td className="px-6 py-4"><span className={`px-2.5 py-1 text-xs font-medium rounded-full ${getStatusBadge(order.status)}`}>{order.status.charAt(0).toUpperCase() + order.status.slice(1)}</span></td>
+                      <td className="px-6 py-4">
+                        <div className="flex items-center space-x-2">
+                          {canModifyOrders && (
+                            <>
+                              <button onClick={() => handleEditOrder(order)} className="p-1.5 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition" title="Edit"><Edit2 className="w-4 h-4" /></button>
+                              {deleteConfirmId === order.id ? (
+                                <div className="flex items-center space-x-1">
+                                  <button onClick={() => handleDeleteOrder(order.id)} className="px-2 py-1 text-xs text-white bg-red-600 rounded hover:bg-red-700">Confirm</button>
+                                  <button onClick={() => setDeleteConfirmId(null)} className="px-2 py-1 text-xs text-gray-600 bg-gray-100 rounded hover:bg-gray-200">Cancel</button>
+                                </div>
+                              ) : (
+                                <button onClick={() => setDeleteConfirmId(order.id)} className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition" title="Delete"><Trash2 className="w-4 h-4" /></button>
+                              )}
+                            </>
+                          )}
+                          {order.status === 'completed' && (
+                            <>
+                              <button onClick={() => downloadInvoice(order)} className="p-1.5 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition" title="Download Invoice"><FileText className="w-4 h-4" /></button>
+                              <button onClick={() => handleGenerateGatePass(order)} className="p-1.5 text-gray-500 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition" title="Print Gate Pass"><Printer className="w-4 h-4" /></button>
+                              {order.payment_status !== 'paid' && (
+                                <button onClick={() => handleRecordPayment(order.id)} className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition" title="Record Payment"><DollarSign className="w-4 h-4" /></button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+  )
 
-        <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-gray-200 flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-gray-900">Top Customers</h2>
-            {canModifyOrders && (
-              <button 
-                onClick={() => setIsCustomerModalOpen(true)}
-                className="flex items-center px-3 py-1.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition"
-                aria-label="Add new customer"
-              >
-                <UserPlus className="w-4 h-4 mr-1" aria-hidden="true" />
-                Add Customer
-              </button>
-            )}
-          </div>
-
-          <div className="divide-y divide-gray-200">
-            {loading ? (
-              <div className="p-8 text-center text-gray-500">Loading...</div>
-            ) : customers.length === 0 ? (
-              <div className="p-8 text-center text-gray-500">No customers yet</div>
-            ) : (
-              customers.slice(0, 5).map((customer) => {
-                const customerCompletedOrders = orders.filter(o => o.customer_id === customer.id && o.status === 'completed')
-                const dynamicTotalSpent = customerCompletedOrders.reduce((sum, o) => sum + Number(o.total_amount), 0)
-                const dynamicOrderCount = customerCompletedOrders.length
-
-                return (
-                  <div key={customer.id} className="p-4 hover:bg-gray-50">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center">
-                        <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center text-white font-semibold text-sm mr-3" aria-hidden="true">
-                          {customer.name.charAt(0).toUpperCase()}
+  const renderCustomers = () => (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-gray-900">Customers</h2>
+        {canModifyOrders && (
+          <button onClick={() => setIsCustomerModalOpen(true)} className="flex items-center px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700">
+            <UserPlus className="w-4 h-4 mr-2" /> Add Customer
+          </button>
+        )}
+      </div>
+      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead className="bg-gray-50 border-b border-gray-200">
+              <tr>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Name</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Company</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Email</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Phone</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Total Spent</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {customers.length === 0 ? <tr><td colSpan={5} className="px-6 py-8 text-center text-gray-500">No customers yet</td></tr> :
+                customers.map((customer) => {
+                  const customerOrders = orders.filter(o => o.customer_id === customer.id && o.status === 'completed')
+                  const totalSpent = customerOrders.reduce((sum, o) => sum + o.total_amount, 0)
+                  return (
+                    <tr key={customer.id} className="hover:bg-gray-50">
+                      <td className="px-6 py-4">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center text-white font-semibold text-sm">{customer.name.charAt(0).toUpperCase()}</div>
+                          <span className="text-sm font-medium text-gray-900">{customer.name}</span>
                         </div>
-                        <div>
-                          <p className="text-sm font-medium text-gray-900">{customer.name}</p>
-                          <p className="text-xs text-gray-500">{customer.company || customer.email}</p>
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-sm font-medium text-gray-900">{formatCurrency(dynamicTotalSpent)}</p>
-                        <p className="text-xs text-gray-500">{dynamicOrderCount} orders</p>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })
-            )}
-          </div>
+                      </td>
+                      <td className="px-6 py-4 text-sm text-gray-600">{customer.company || '-'}</td>
+                      <td className="px-6 py-4 text-sm text-gray-600">{customer.email || '-'}</td>
+                      <td className="px-6 py-4 text-sm text-gray-600">{customer.phone || '-'}</td>
+                      <td className="px-6 py-4 text-sm font-medium text-gray-900">{formatCurrency(totalSpent)} <span className="text-xs text-gray-500">({customerOrders.length} orders)</span></td>
+                    </tr>
+                  )
+                })}
+            </tbody>
+          </table>
         </div>
       </div>
+    </div>
+  )
+
+  const renderInvoices = () => (
+    <div className="space-y-6">
+      <h2 className="text-2xl font-bold text-gray-900">Invoices</h2>
+      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead className="bg-gray-50 border-b border-gray-200">
+              <tr>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Invoice #</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Order #</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Customer</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Amount</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {completedOrders.length === 0 ? <tr><td colSpan={6} className="px-6 py-8 text-center text-gray-500">No invoices yet (complete an order to generate an invoice)</td></tr> :
+                completedOrders.map((order) => (
+                  <tr key={order.id} className="hover:bg-gray-50">
+                    <td className="px-6 py-4 text-sm font-medium text-gray-900">INV-{order.order_number}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{order.order_number}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{order.customers?.name || 'N/A'}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{new Date(order.order_date).toLocaleDateString()}</td>
+                    <td className="px-6 py-4 text-sm font-medium text-gray-900">{formatCurrency(order.total_amount * 1.15)}</td>
+                    <td className="px-6 py-4">
+                      <button onClick={() => downloadInvoice(order)} className="p-1.5 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition" title="Download Invoice CSV"><FileText className="w-4 h-4" /></button>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+
+  const renderGatePasses = () => (
+    <div className="space-y-6">
+      <h2 className="text-2xl font-bold text-gray-900">Gate Passes</h2>
+      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead className="bg-gray-50 border-b border-gray-200">
+              <tr>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Gate Pass #</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Order #</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Customer</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Driver</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Vehicle</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {completedOrders.filter(o => o.driver_name || o.vehicle_plate_no).length === 0 ?
+                <tr><td colSpan={6} className="px-6 py-8 text-center text-gray-500">No gate passes yet (add driver details to a completed order)</td></tr> :
+                completedOrders.filter(o => o.driver_name || o.vehicle_plate_no).map((order) => (
+                  <tr key={order.id} className="hover:bg-gray-50">
+                    <td className="px-6 py-4 text-sm font-medium text-gray-900">GP-{order.order_number}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{order.order_number}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{order.customers?.name || 'N/A'}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{order.driver_name || '-'}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{order.vehicle_plate_no || '-'}</td>
+                    <td className="px-6 py-4">
+                      <button onClick={() => handleGenerateGatePass(order)} className="p-1.5 text-gray-500 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition" title="Print Gate Pass"><Printer className="w-4 h-4" /></button>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+
+  const renderPayments = () => (
+    <div className="space-y-6">
+      <h2 className="text-2xl font-bold text-gray-900">Payment Receipts</h2>
+      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead className="bg-gray-50 border-b border-gray-200">
+              <tr>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Receipt #</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Customer</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Method</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Amount</th>
+                <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {payments.length === 0 ? <tr><td colSpan={5} className="px-6 py-8 text-center text-gray-500">No payments recorded yet</td></tr> :
+                payments.map((payment) => (
+                  <tr key={payment.id} className="hover:bg-gray-50">
+                    <td className="px-6 py-4 text-sm font-medium text-gray-900">{payment.receipt_number}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{payment.customers?.name || 'N/A'}</td>
+                    <td className="px-6 py-4"><span className="px-2.5 py-1 text-xs font-medium rounded-full bg-blue-100 text-blue-700">{payment.payment_method}</span></td>
+                    <td className="px-6 py-4 text-sm font-medium text-gray-900">{formatCurrency(payment.amount_paid)}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{new Date(payment.created_at).toLocaleString()}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-3xl font-bold text-gray-900">Sales Management</h1>
+        <p className="mt-1 text-sm text-gray-500">Customer management and sales orders</p>
+      </div>
+
+      {/* ✅ Navigation now lives ONLY in the sidebar; the page just renders the active view */}
+      {view === 'dashboard' && renderDashboard()}
+      {view === 'orders' && renderOrders()}
+      {view === 'customers' && renderCustomers()}
+      {view === 'invoices' && renderInvoices()}
+      {view === 'gatepasses' && renderGatePasses()}
+      {view === 'payments' && renderPayments()}
 
       <AddCustomerModal
         isOpen={isCustomerModalOpen}
         onClose={() => setIsCustomerModalOpen(false)}
-        onCustomerAdded={() => {
-          setIsCustomerModalOpen(false)
-          const fetchData = async () => {
-            const { data: customersData } = await supabase
-              .from('customers')
-              .select('*')
-              .order('name')
-            if (customersData) setCustomers(customersData)
-          }
-          fetchData()
-        }}
+        onCustomerAdded={fetchData}
       />
-
       <PaymentReceiptModal
         isOpen={paymentModalOpen}
         onClose={() => setPaymentModalOpen(false)}
         orderId={selectedOrderId || ''}
-        onPaymentRecorded={() => {
-          const fetchData = async () => {
-            const { data: ordersData } = await supabase
-              .from('sales_orders')
-              .select('*, customers:customer_id(name, company, email)')
-              .order('order_date', { ascending: false })
-            if (ordersData) setOrders(ordersData)
-          }
-          fetchData()
-        }}
+        onPaymentRecorded={fetchData}
       />
     </div>
   )

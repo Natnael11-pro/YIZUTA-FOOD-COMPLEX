@@ -1,6 +1,6 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../config/supabase'
 import { 
   Package, Factory, ShoppingCart, 
@@ -42,7 +42,7 @@ const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) => {
   return null
 }
 
-// ✅ NEW: PieChartTooltip for Inventory Categories (shows category name and count)
+// ✅ PieChartTooltip for Inventory Categories (shows category name and count)
 interface PieTooltipProps {
   active?: boolean
   payload?: Array<{
@@ -95,9 +95,15 @@ interface InventoryData {
   value: number
 }
 
+type View = 'overview' | 'approvals'
+
 const DashboardPage = () => {
   const navigate = useNavigate()
-  const [activeTab, setActiveTab] = useState<'overview' | 'approvals'>('overview')
+
+  // ✅ Read-only: the sidebar drives navigation via ?view=
+  const [searchParams] = useSearchParams()
+  const view = (searchParams.get('view') as View) || 'overview'
+
   const [stats, setStats] = useState<DashboardStats>({
     totalRevenue: 0,
     totalExpenses: 0,
@@ -225,22 +231,8 @@ const DashboardPage = () => {
         <p className="mt-1 text-sm text-gray-500">High-level overview of YIZUTA Food Complex operations</p>
       </div>
 
-      <div className="flex gap-4 mb-6 border-b">
-        <button 
-          onClick={() => setActiveTab('overview')}
-          className={`pb-2 px-4 ${activeTab === 'overview' ? 'border-b-2 border-blue-600 font-bold' : ''}`}
-        >
-          Dashboard Overview
-        </button>
-        <button 
-          onClick={() => setActiveTab('approvals')}
-          className={`pb-2 px-4 ${activeTab === 'approvals' ? 'border-b-2 border-blue-600 font-bold' : ''}`}
-        >
-          Pending Approvals
-        </button>
-      </div>
-
-      {activeTab === 'overview' && (
+      {/* ✅ Navigation now lives ONLY in the sidebar; page renders the active view */}
+      {view === 'overview' && (
         <>
           {loading ? (
             <div className="p-12 text-center text-gray-500">
@@ -399,7 +391,7 @@ const DashboardPage = () => {
         </>
       )}
 
-      {activeTab === 'approvals' && (
+      {view === 'approvals' && (
         <PendingApprovalsTab />
       )}
     </div>
